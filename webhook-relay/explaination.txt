@@ -1,0 +1,626 @@
+====================================================================================================
+                        WEBHOOK RELAY - THE SIMPLE, COMPLETE GUIDE TO HOW IT WORKS
+====================================================================================================
+
+If you are new to this project, don't worry! This guide is written so that anyone—even if you have
+never seen this codebase before—can understand exactly what this system does, why it exists, how
+every single file works, and what happens behind the scenes.
+
+
+====================================================================================================
+1. THE BIG PICTURE: WHAT IS THIS PROJECT?
+====================================================================================================
+
+Imagine you run an online shopping website like Shopify or Amazon.
+When a customer buys a pair of shoes:
+- Your checkout system charges their credit card.
+- Now, other systems need to know about it: the warehouse needs to pack the shoes, the accounting
+  system needs to record the payment, and the customer notification service needs to send an email.
+
+How do systems talk to each other across the internet?
+They use something called WEBHOOKS.
+
+WHAT IS A WEBHOOK?
+A webhook is just an automated phone call between two computer servers.
+Instead of voice, Server A sends a web message (an HTTP POST request) to Server B saying:
+"Hey! Order #123 was just paid!"
+
+THE BIG PROBLEM IN THE REAL WORLD:
+In a perfect world, Server B is always awake, picks up immediately, and says "Got it, thanks!"
+In the real world:
+- Server B might crash or reboot.
+- Server B's internet might glitch.
+- Server B might get overwhelmed with 10,000 orders at once and slow down to a crawl.
+- If Server A tries to send the message directly and Server B doesn't answer, that message is LOST
+  forever. The shoes never get shipped, and the customer gets angry.
+- If Server A keeps freezing while waiting for Server B to answer, Server A runs out of memory
+  and crashes too!
+
+THAT IS WHY "WEBHOOK RELAY" EXISTS:
+Webhook Relay is like a 24/7, indestructible POST OFFICE / COURIER SERVICE.
+- When an order happens, Server A doesn't call Server B directly.
+- Instead, Server A drops the letter off at Webhook Relay's front desk.
+- Webhook Relay immediately stamps the letter ("Accepted!"), gives Server A a tracking number,
+  and Server A can instantly move on to serving other customers (in under 1 millisecond).
+- Webhook Relay safely locks the letter in a fireproof safe (PostgreSQL database).
+- In the background, Webhook Relay's delivery drivers (Worker processes) pick up the letter,
+  drive it over to Server B, and hand it to them.
+- If Server B is offline or sick, Webhook Relay doesn't give up! It waits politely, comes back
+  a little later, tries again, and keeps trying up to 5 times.
+- If Server B is completely dead, Webhook Relay puts the letter on a special "Needs Attention"
+  shelf (called the Dead-Letter Queue), where you can click one button to redeliver it whenever
+  Server B wakes up.
+- Webhook Relay also protects Server B from being flooded (Circuit Breakers) and protects itself
+  from bad guys trying to hack it (SSRF shields, HMAC signatures, encrypted keys).
+
+
+====================================================================================================
+2. THE TECH STACK (AND WHY WE CHOSE EACH TOOL)
+====================================================================================================
+
+Every tool in this project was chosen for a specific job:
+
+1. Python 3.12 / 3.13:
+   The main programming language. It is easy to read, rock-solid, and has amazing support for
+   doing many network tasks at the same time (asynchronous I/O).
+
+2. FastAPI + Uvicorn:
+   The web server framework.
+   - FastAPI is lightning-fast, modern, and automatically checks that incoming data has the right
+     format (like making sure an email actually looks like an email).
+   - Uvicorn is the high-speed engine that runs FastAPI.
+
+3. PostgreSQL 16 (The Fireproof Safe):
+   The main database where all accounts, endpoints, events, and deliveries are stored.
+   - Why Postgres? Because it has ACID transactions. This means if you save an event and create
+     three deliveries for it, either ALL of them save successfully, or NONE of them do. There is
+     never a half-saved mess.
+   - It also has a superpower called `FOR UPDATE SKIP LOCKED`. This allows multiple delivery workers
+     to grab deliveries from the queue at the same time without stepping on each other's toes.
+
+4. SQLAlchemy 2.0 & Alembic:
+   - SQLAlchemy is the translator between Python code and SQL database tables.
+   - Alembic is like "Git for your database". It tracks changes to database tables over time so
+     that anyone running the project gets the exact same tables automatically.
+
+5. Redis 7 (The Super-Fast Sticky-Note Board):
+   An ultra-fast in-memory database used for things that change thousands of times per second:
+   - Rate Limiting: Counting how many requests a user sent in the last 60 seconds.
+   - Circuit Breakers: Keeping track of whether a target server is currently failing.
+   - If Redis ever goes down, the system is designed to "fail open" (keep delivering webhooks
+     rather than stopping everything).
+
+6. HTTPX:
+   The tool used by the delivery worker to send outgoing HTTP POST requests to the destination
+   servers. It handles timeouts, SSL certificates, and connection pooling.
+
+7. Cryptography (Fernet & HMAC-SHA256):
+   - Fernet: Encrypts customer webhook secrets before storing them in the database, so even if
+     someone steals the database, they cannot read the secrets.
+   - HMAC-SHA256: Puts a tamper-proof digital "wax seal" on every webhook we send, so the receiver
+     can verify the message really came from us and nobody altered it in transit.
+
+8. Docker & Docker Compose:
+   Packages the entire project (API, Worker, Postgres, Redis, and a Mock Receiver) into neat,
+   isolated containers. You can run the entire system on any computer with one single command.
+
+9. Caddy:
+   A modern web server placed in front of everything in production. It automatically obtains and
+   renews free HTTPS/SSL certificates and blocks attackers from reaching private administrative paths.
+
+
+====================================================================================================
+3. CORE CONCEPTS EXPLAINED WITH REAL-WORLD ANALOGIES
+====================================================================================================
+
+1. IDEMPOTENCY (The "Never Double-Charge" Rule)
+   Imagine you click "Pay $50" on a website. Your internet glitches for 1 second. You panic and
+   click "Pay $50" again. Should you be charged $100? NO!
+   - Every event sent to Webhook Relay includes an `Idempotency-Key` (a unique ticket number like
+     "order-12345-pay").
+   - If Webhook Relay sees that ticket number for the first time, it processes the event.
+   - If Webhook Relay sees the EXACT same ticket number a second time, it says: "I already did this!
+     Here is the original confirmation." It does NOT create duplicate deliveries.
+
+2. FAN-OUT (One Event, Multiple Destinations)
+   When an event like `order.created` happens, you might have registered:
+   - Destination A: Your warehouse management server.
+   - Destination B: Your analytics and metrics server.
+   - Destination C: Your Slack alert bot.
+   Webhook Relay automatically "fans out": one incoming event creates three separate delivery
+   records, each with its own tracking, retries, and status.
+
+3. THE WORKER (The Delivery Driver)
+   When you send an event to Webhook Relay, the web server (API) DOES NOT try to deliver it to
+   the outside internet while you wait on the phone. That would be slow.
+   Instead, the API simply writes the delivery into Postgres and says "Accepted (HTTP 202)".
+   A completely separate background process—the WORKER—runs in a continuous loop. It checks the
+   database, picks up pending deliveries in batches, and sends them out. If a destination is slow,
+   only the worker waits—the main API stays lightning-fast for new incoming events.
+
+4. EXPONENTIAL BACKOFF WITH FULL JITTER (The Polite Retry)
+   If a destination server is having a bad day and returns an error (like HTTP 503), what should
+   we do?
+   If we retry instantly, we will act like an annoying kid screaming "Are we there yet?!" 100 times
+   a second, making the broken server crash harder.
+   Instead, we use Exponential Backoff:
+   - Try 1: Wait ~10 seconds.
+   - Try 2: Wait ~20 seconds.
+   - Try 3: Wait ~40 seconds.
+   - Try 4: Wait ~80 seconds.
+   - Try 5: Wait ~160 seconds.
+   "Jitter" means we add a little bit of random noise (e.g. 18.3s instead of exactly 20.0s) so that
+   if 1,000 deliveries failed at the same time, they don't all wake up at the exact same millisecond
+   and knock the server down again.
+
+5. THE CIRCUIT BREAKER (The Fuse Box)
+   In your house, if a toaster catches fire, the electrical circuit breaker trips so your whole
+   house doesn't burn down.
+   In Webhook Relay, if a destination server fails 5 times in a row, the Circuit Breaker "TRIPS"
+   into the OPEN state for that specific endpoint for 60 seconds.
+   While OPEN:
+   - We don't even bother opening network connections to that destination server.
+   - Deliveries for that server are skipped immediately with "Circuit breaker OPEN".
+   - This saves our CPU, saves our network sockets, and gives the dying destination server 60
+     seconds of peace and quiet to restart.
+   - After 60 seconds, the breaker enters HALF-OPEN state: it sends ONE test probe. If the probe
+     succeeds, the breaker resets to normal (CLOSED)!
+
+6. DEAD-LETTER QUEUE (DLQ) (The Undeliverable Mail Shelf)
+   If a webhook fails all 5 retry attempts over several minutes, it is marked as `dead`.
+   It stops retrying so it doesn't waste system resources.
+   It sits safely in PostgreSQL. The user can look at their dashboard, see why it failed (e.g.
+   "Receiver returned HTTP 500: Database down"), fix their receiver, and click "Replay".
+   Webhook Relay instantly puts it back into `pending` and delivers it!
+
+7. HMAC SIGNATURES (The Tamper-Proof Wax Seal)
+   When your destination server receives a webhook, how does it know a hacker didn't send a fake
+   request saying "User just paid $1,000,000"?
+   - When you set up an endpoint, Webhook Relay creates a secret key (like a secret password).
+   - Every time Webhook Relay sends a webhook, it takes the message body + current timestamp and
+     runs it through HMAC-SHA256 math to generate a signature header:
+     `X-Webhook-Signature: t=1730000000,v1=a1b2c3d4...`
+   - Your destination server runs the same math using the shared secret. If the signatures match,
+     you are 100% sure the message is authentic and nobody tampered with it!
+
+8. SSRF PROTECTION (The Security Guard at the Door)
+   SSRF stands for Server-Side Request Forgery.
+   Imagine a hacker signs up and registers a webhook endpoint pointing to:
+   `http://169.254.169.254/latest/meta-data/` (the secret AWS cloud credentials URL) or
+   `http://192.168.1.1` (the company's internal router).
+   If Webhook Relay blindly sent a request there, the hacker could steal internal cloud keys!
+   Webhook Relay's SSRF shield resolves the web address before sending and strictly BLOCKS any
+   address that points to private home networks, internal cloud metadata, or localhost. Only real,
+   public HTTPS websites are allowed.
+
+9. MULTI-TENANCY (Secure Apartment Building)
+   Different companies (tenants) can use Webhook Relay at the same time. Tenant A can NEVER see,
+   edit, delete, or replay Tenant B's endpoints, events, or deliveries. Everything is strictly
+   partitioned by `account_id`.
+
+
+====================================================================================================
+4. THE COMPLETE LIFE OF AN EVENT: STEP-BY-STEP STORY
+====================================================================================================
+
+Here is what happens in the code from the moment an event is born until it is finished:
+
+1. Step 1: The Event Arrives
+   A customer service sends an HTTP POST request to `/events` with:
+   - Header: `X-API-Key: whr_live_abcdef...`
+   - Header: `Idempotency-Key: payment-998877`
+   - Body: `{"type": "payment.succeeded", "payload": {"amount": 50, "currency": "USD"}}`
+
+2. Step 2: The Security Check
+   - The API takes the `X-API-Key`, hashes it with SHA-256, and looks up which account owns it.
+   - It checks Redis to see if this API key has sent more than 100 requests this minute. If so,
+     it returns HTTP 429 ("Slow down!").
+
+3. Step 3: Storing in PostgreSQL
+   - The API opens a database transaction.
+   - It checks if `payment-998877` already exists for this tenant. If yes, it returns the existing
+     record without duplicating.
+   - If new, it saves the event into the `events` table.
+   - It looks in the `endpoints` table: "Who is listening for `payment.succeeded`?"
+   - For every matching endpoint, it adds a row into the `deliveries` table with status `pending`.
+   - The transaction commits. Everything is permanently saved.
+
+4. Step 4: The Fast Goodbye (HTTP 202)
+   - The API immediately responds with:
+     `{"id": "evt_123", "status": "accepted", "deliveries_created": 1}`
+   - Total elapsed time: ~5 milliseconds! The sender can go back to work.
+
+5. Step 5: The Worker Wakes Up
+   - In another container, `worker.py` wakes up on its 2-second schedule.
+   - It runs a database query: "Give me up to 50 deliveries that are `pending` and whose turn it is
+     to be delivered."
+   - It marks them `in_flight` and sets a 60-second lease so no other worker touches them.
+
+6. Step 6: Checking the Circuit Breaker & SSRF
+   - The worker checks Redis: is the destination's circuit breaker OPEN? If yes, fast-fail it.
+   - It verifies the destination URL is safe (not an internal company IP).
+
+7. Step 7: Signing & Sending
+   - The worker grabs the endpoint's secret (decrypting it with Fernet).
+   - It calculates the HMAC-SHA256 signature for the payload.
+   - It sends an HTTP POST request to `https://customer.com/webhook` with the signature headers.
+
+8. Step 8: Recording the Result
+   - The destination replies with `HTTP 200 OK` in 35ms.
+   - The worker writes an audit entry in `delivery_attempts` table (recording time, status, duration).
+   - It updates the delivery status to `succeeded`.
+   - If the receiver returned an error, the worker schedules the next retry using Exponential Backoff.
+   - If retries hit 5, it marks the delivery as `dead` (DLQ).
+
+
+====================================================================================================
+5. DIRECTORY & FILE-BY-FILE EXPLANATION
+====================================================================================================
+
+Let's walk through every single file in the repository and explain what it does in plain English.
+
+----------------------------------------------------------------------------------------------------
+A. ROOT FOLDERS & CONFIGURATION FILES
+----------------------------------------------------------------------------------------------------
+
+1. `docker-compose.yml`
+   - What it is: The master blueprint for running the whole system locally.
+   - What it does: Tells Docker to start 5 containers together on a private virtual network:
+     * `postgres`: The database on port 5432.
+     * `redis`: The cache on port 6379.
+     * `api`: The Webhook Relay web server on port 8000.
+     * `worker`: The background delivery worker.
+     * `mock-receiver`: A fake webhook receiver on port 8080 used to test deliveries.
+
+2. `docker-compose.prod.yml`
+   - What it is: The production blueprint.
+   - What it does: Removes public access to Postgres, Redis, and the mock receiver. It adds Caddy
+     as the public front-door proxy and forces strict environment variables for passwords.
+
+3. `docker-compose.demo.yml`
+   - What it is: The fast-retry demo overlay.
+   - What it does: Overrides the worker's retry delays (`RETRY_BASE_DELAY=1`, `RETRY_MAX_DELAY=2`)
+     so that during demos, failing deliveries naturally exhaust all 5 retries and enter the Dead-Letter
+     Queue in seconds rather than waiting several minutes. Never used in production!
+
+4. `Dockerfile`
+   - What it is: The recipe for building the application container image.
+   - What it does: Starts with a clean Python 3.12 Linux base, installs dependencies from
+     `requirements.txt`, creates a safe non-root user (`appuser`), and copies the code inside.
+
+4. `Caddyfile`
+   - What it is: The configuration file for the Caddy web server in production.
+   - What it does: Automatically manages HTTPS SSL certificates, adds security headers (HSTS, CSP),
+     blocks anyone on the public internet from viewing the private `/metrics` endpoint, and forwards
+     normal traffic to the FastAPI app.
+
+5. `requirements.txt`
+   - What it is: The list of external Python libraries required to run the project in production.
+   - Key packages:
+     * `fastapi` & `uvicorn`: The web server.
+     * `sqlalchemy` & `alembic` & `psycopg`: Database connection and migrations.
+     * `redis`: Talking to Redis.
+     * `httpx`: Sending outgoing webhooks.
+     * `pydantic`: Data validation.
+     * `cryptography` & `pyjwt` & `passlib`: Security, encryption, tokens, and passwords.
+     * `prometheus-client`: System performance metrics.
+
+6. `requirements-dev.txt`
+   - What it is: Extra tools needed only during development and automated testing (e.g. `pytest`,
+     `pytest-asyncio`, `ruff`).
+
+7. `alembic.ini`
+   - What it is: Settings for the Alembic database migration tool. It tells Alembic where to find
+     database migration scripts (`migrations/`).
+
+8. `pytest.ini`
+   - What it is: Settings for running automated tests with `pytest`.
+
+9. `.env.example`
+   - What it is: An example template showing what environment variables you need to configure
+     (database passwords, secret keys, etc.).
+
+10. `.python-version`
+    - What it is: A tiny file indicating that this project is designed for Python 3.12.
+
+11. `README.md`
+    - What it is: The front-page manual for the project with quickstart commands, architecture
+      diagrams, and feature explanations.
+
+
+----------------------------------------------------------------------------------------------------
+B. APPLICATION CORE (`app/`)
+----------------------------------------------------------------------------------------------------
+
+1. `app/main.py`
+   - What it does: The front door of the web application. It creates the FastAPI app instance,
+     adds logging and security middlewares, connects the health check route (`/health`), and
+     hooks up all the routers (auth, api_keys, endpoints, events, deliveries, ops).
+
+2. `app/worker.py`
+   - What it does: The engine room for webhook deliveries. This file runs as a standalone daemon
+     process (`python -m app.worker`). It runs an endless loop that queries PostgreSQL for due
+     deliveries, claims them safely without conflicts, checks circuit breakers and SSRF rules,
+     sends the webhooks via HTTPX, and records the results.
+
+3. `app/config.py`
+   - What it does: The central brain for all system settings. It reads environment variables
+     (like `DATABASE_URL`, `JWT_SECRET`, `RETRY_MAX_ATTEMPTS`). It also includes safety checks:
+     for example, if you run in `production` mode, it refuses to start if you forgot to replace
+     the default development passwords!
+
+4. `app/db.py`
+   - What it does: Sets up the connection to PostgreSQL using SQLAlchemy. It creates the connection
+     pool and provides `get_db()`, which gives every API request a fresh database session and
+     guarantees it gets closed when the request finishes.
+
+5. `app/deps.py`
+   - What it does: Helper functions (FastAPI "Dependencies") that run before API routes execute.
+     - `get_current_account`: Checks your JWT login token to see who you are.
+     - `get_api_key_account`: Checks your `X-API-Key` header on ingestion requests.
+     - `check_rate_limit`: Checks Redis to make sure you aren't sending too many requests too fast.
+
+6. `app/redis_client.py`
+   - What it does: Manages the connection pool to Redis so the rest of the application can easily
+     talk to Redis without opening and closing connections repeatedly.
+
+7. `app/logging.py`
+   - What it does: Formats all log messages into clean, machine-readable JSON. More importantly,
+     it automatically redacts (masks) passwords, API keys, and secrets so they never accidentally
+     leak into log files!
+
+8. `app/metrics.py`
+   - What it does: Collects real-time statistics for Prometheus monitoring (e.g. how many events
+     were ingested, how many deliveries succeeded or failed, how long HTTP requests took, and the
+     current queue depth).
+
+
+----------------------------------------------------------------------------------------------------
+C. DATA MODELS (`app/models/` - The Database Tables)
+----------------------------------------------------------------------------------------------------
+
+1. `app/models/__init__.py`
+   - Re-exports all models so they can be easily imported from one place.
+
+2. `app/models/account.py`
+   - Defines the `accounts` table: Represents customer/tenant accounts. Stores tenant ID (UUID),
+     email address, and hashed password.
+
+3. `app/models/api_key.py`
+   - Defines the `api_keys` table: Represents API keys used by external systems to send events.
+     Stores the key prefix (like `whr_live_abcd` for display) and the SHA-256 hash of the real key
+     (the plain key is never stored in the database).
+
+4. `app/models/endpoint.py`
+   - Defines the `endpoints` table: Represents where webhooks should be sent. Stores the destination
+     URL, the encrypted HMAC signing secret, and an array of event types it subscribes to.
+
+5. `app/models/event.py`
+   - Defines the `events` table: Represents every event accepted by the system. Stores event type,
+     raw JSON payload, and the client's `idempotency_key` to prevent duplicates.
+
+6. `app/models/delivery.py`
+   - Defines two tables:
+     * `deliveries`: Represents a specific attempt to deliver an event to an endpoint. Tracks status
+       (`pending`, `in_flight`, `succeeded`, `dead`), attempt count, next attempt time, and worker lease.
+     * `delivery_attempts`: An audit log table. Every single time a delivery is attempted, a row
+       is added here with the exact HTTP status code, duration in milliseconds, timestamp, and error.
+
+
+----------------------------------------------------------------------------------------------------
+D. DATA SHAPES / SCHEMAS (`app/schemas/` - Pydantic DTOs)
+----------------------------------------------------------------------------------------------------
+
+These files define the exact JSON structure expected for requests and responses:
+
+1. `app/schemas/auth.py`: Rules for Signup (`email`, `password`), Login, and Token response.
+2. `app/schemas/api_key.py`: Rules for creating an API key and displaying key summaries.
+3. `app/schemas/endpoint.py`: Rules for registering an endpoint URL and event topics.
+4. `app/schemas/event.py`: Rules for ingesting an event (`type`, `payload`) and returning status.
+5. `app/schemas/delivery.py`: Rules for displaying delivery status and attempt audit records.
+
+
+----------------------------------------------------------------------------------------------------
+E. SECURITY SUBSYSTEM (`app/security/`)
+----------------------------------------------------------------------------------------------------
+
+1. `app/security/jwt.py`
+   - Creates and verifies JSON Web Tokens (JWT) for tenant dashboard logins.
+
+2. `app/security/passwords.py`
+   - Safely hashes passwords using `bcrypt` so plain passwords are never stored anywhere.
+
+3. `app/security/encryption.py`
+   - Uses Fernet symmetric encryption to encrypt endpoint secrets before saving them to Postgres,
+     and decrypts them when the worker needs to sign a webhook.
+
+4. `app/security/api_keys.py`
+   - Generates cryptographically secure random API keys (`whr_live_...`) and computes SHA-256 hashes.
+
+5. `app/security/ssrf.py`
+   - The SSRF firewall. Takes a URL, resolves its hostname through DNS, unwrap IPv6 tunnels (6to4,
+     Teredo), inspects all resolved IP addresses, and throws an error if anyone tries to send a webhook
+     to non-global addresses: private home networks, localhost, CGNAT (`100.64.0.0/10`), or cloud
+     metadata services (`169.254.169.254`).
+
+
+----------------------------------------------------------------------------------------------------
+F. BUSINESS LOGIC SERVICES (`app/services/`)
+----------------------------------------------------------------------------------------------------
+
+1. `app/services/ingestion.py`
+   - Handles the ingestion logic: checks idempotency keys, saves the event, finds matching endpoints,
+     and creates `Delivery` records in one single atomic database transaction.
+   - Concurrency Race Safe: Catches database unique-constraint conflicts directly at `db.flush()`
+     so simultaneous duplicate requests gracefully return the winning event rather than throwing an error.
+
+2. `app/services/delivery.py`
+   - The delivery engine used by `worker.py`:
+     * `claim_deliveries`: Uses `SELECT ... FOR UPDATE SKIP LOCKED` ordered by `next_attempt_at` to
+       safely claim the oldest due deliveries first (strict FIFO queue).
+     * `dispatch_single_delivery`: Non-blocking DNS lookups (runs in a thread pool), stream response
+       body capping (stops reading after 4KB to prevent memory exhaustion), and absolute wall-clock
+       deadlines via `asyncio.wait_for` (defeating slow-loris connection hanging).
+     * `record_delivery_attempt`: Writes attempt audit logs and performs optimistic worker fencing
+       (checks that the worker still holds the valid attempt number before updating delivery state,
+       preventing a slow, timed-out worker from overwriting a newer worker's state).
+
+3. `app/services/retry.py`
+   - The math engine for retries:
+     * `compute_next_attempt_time`: Calculates Exponential Backoff intervals with Full Jitter.
+     * `compute_breaker_deferral`: Adds random jitter (0% to 25%) when rescheduling webhooks whose
+       circuit breaker is OPEN, preventing thundering herds from overwhelming a recovering receiver.
+     * `should_retry`: Determines if a delivery has exceeded max retry limits.
+
+4. `app/services/signing.py`
+   - Calculates the `X-Webhook-Signature` header using HMAC-SHA256 and unix timestamps. Also provides
+     a helper function that receivers can use to verify our signatures.
+
+5. `app/services/circuit_breaker.py`
+   - Manages the three-state circuit breaker in Redis:
+     * Counts consecutive failures for each endpoint.
+     * Trips the breaker to `OPEN` for 60 seconds after 5 consecutive failures.
+     * Transitions to `HALF_OPEN` to allow a test probe once the cooldown timer expires.
+     * Resets back to `CLOSED` when a delivery succeeds.
+
+6. `app/services/rate_limiter.py`
+   - Connects to Redis to enforce fixed-window rate limiting (e.g. 100 requests per minute per API key)
+     using atomic Redis Lua scripts.
+
+
+----------------------------------------------------------------------------------------------------
+G. API ROUTERS (`app/routers/` - The HTTP Endpoints)
+----------------------------------------------------------------------------------------------------
+
+1. `app/routers/auth.py`
+   - `POST /auth/signup`: Create a tenant account.
+   - `POST /auth/login`: Log in and get a JWT access token.
+   - `GET /auth/me`: View your account details.
+
+2. `app/routers/api_keys.py`
+   - `POST /api-keys`: Create a new machine-to-machine API key (shows the secret key once).
+   - `GET /api-keys`: List your active API keys.
+   - `DELETE /api-keys/{id}`: Revoke an API key immediately.
+
+3. `app/routers/endpoints.py`
+   - `POST /endpoints`: Register a new webhook destination URL.
+   - `GET /endpoints`: List all your registered endpoints.
+   - `PATCH /endpoints/{id}`: Update an endpoint URL or change its event topic subscriptions.
+   - `DELETE /endpoints/{id}`: Delete an endpoint.
+
+4. `app/routers/events.py`
+   - `POST /events`: Ingest a new event (requires API Key & Idempotency Key). Returns HTTP 202.
+   - `GET /events`: List all your ingested events.
+   - `GET /events/{id}`: View details for an event and all its associated delivery records.
+
+5. `app/routers/deliveries.py`
+   - `GET /deliveries`: Search deliveries (e.g. find all `dead` deliveries).
+   - `GET /deliveries/{id}/attempts`: View full audit log history for a specific delivery.
+   - `POST /deliveries/{id}/replay`: Manually replay a dead delivery.
+
+6. `app/routers/ops.py`
+   - `GET /metrics`: Exposes Prometheus metrics for server health and queue monitoring.
+
+
+----------------------------------------------------------------------------------------------------
+H. DATABASE MIGRATIONS (`migrations/`)
+----------------------------------------------------------------------------------------------------
+
+- `migrations/env.py`: Sets up Alembic to connect to PostgreSQL and scan our SQLAlchemy models.
+- `migrations/versions/2ae15c2b7c87_create_accounts_table.py`: Creates `accounts` table.
+- `migrations/versions/44c7c1d296b4_create_api_keys_and_endpoints_tables.py`: Creates `api_keys` and `endpoints`.
+- `migrations/versions/c832fc0e9102_create_events_deliveries_and_delivery_.py`: Creates `events`, `deliveries`,
+  and `delivery_attempts` tables with indexes and foreign keys.
+
+
+----------------------------------------------------------------------------------------------------
+I. MOCK RECEIVER SIMULATOR (`mock_receiver/`)
+----------------------------------------------------------------------------------------------------
+
+- `mock_receiver/main.py`
+  A complete little web server that pretends to be a customer's webhook receiver.
+  - `POST /webhook`: Receives our webhooks, verifies HMAC signatures, and prints them out.
+  - `POST /toggle-outage`: A magic switch! Toggles the mock receiver to start throwing HTTP 503
+    errors so we can test what happens during an outage.
+  - `POST /reset`: Resets the receiver back to a healthy state.
+
+
+----------------------------------------------------------------------------------------------------
+J. SCRIPTS (`scripts/`)
+----------------------------------------------------------------------------------------------------
+
+1. `scripts/demo.py`
+   - An automated 10-step interactive demonstration script.
+   - It checks container health, signs up, creates an API key, registers an endpoint, sends an event,
+     watches the container worker deliver it, simulates a downstream outage, watches the circuit
+     breaker trip, verifies zero-network fast-failures, transitions to DLQ, recovers the receiver,
+     replays the dead delivery, and scrapes Prometheus metrics!
+
+2. `scripts/load_test.py`
+   - A stress-testing tool. Sends thousands of events concurrently to measure how many requests
+     per second the system can handle and verifies that zero events are lost.
+
+
+----------------------------------------------------------------------------------------------------
+K. AUTOMATED TESTS (`tests/`)
+----------------------------------------------------------------------------------------------------
+
+The project includes 140 automated tests across 17 test files:
+- `conftest.py`: Sets up temporary test databases and mock clients.
+- `test_auth.py`: Tests signup, login, and JWT tokens.
+- `test_api_keys.py`: Tests API key creation, hashing, and revocation.
+- `test_endpoints.py`: Tests endpoint registration, URL validation, and deletion.
+- `test_ingestion.py`: Tests event ingestion, idempotency deduplication, and fan-out.
+- `test_delivery.py`: Tests worker claiming, lease expiry, HMAC signatures, and attempt recording.
+- `test_retry.py`: Tests exponential backoff intervals, max retry limits, and dead-lettering.
+- `test_circuit_breaker.py`: Tests circuit breaker trips, cooldowns, and probe requests.
+- `test_rate_limiter.py` & `test_rate_limit_http.py`: Tests rate limiting counters and HTTP 429 errors.
+- `test_ssrf.py`: Tests blocking of localhost, private IPs, and cloud metadata.
+- `test_hardening.py`: 27 deep hardening tests verifying CGNAT & IPv6 tunnel SSRF rejection, streaming
+  response body capping, slow-loris total deadlines, optimistic worker fencing, strict FIFO claim ordering,
+  concurrent duplicate ingestion race handling, production Fernet validation, and lease sizing.
+- `test_tenant_isolation.py`: Tests that Tenant A can never see or modify Tenant B's data.
+- `test_redis_fail_open.py`: Tests that the system continues delivering even if Redis crashes.
+- `test_health.py`: Tests the `/health` endpoint.
+- `test_ops.py`: Tests Prometheus metrics output and sensitive log redaction.
+- `test_config.py`: Tests configuration validation and production security rules.
+
+
+----------------------------------------------------------------------------------------------------
+L. DOCUMENTATION (`docs/`)
+----------------------------------------------------------------------------------------------------
+
+- `docs/DECISIONS.md`: Contains 24 Architectural Decision Records (ADRs) explaining exactly WHY
+  every technical decision was made (e.g. why Postgres instead of RabbitMQ, why Fernet encryption).
+- `docs/DEPLOY.md`: A step-by-step production deployment guide covering VPS setup, firewall,
+  Caddy SSL setup, and automated PostgreSQL backup/restore procedures.
+- `docs/LOAD_TESTS.md`: Official benchmark results documenting measured throughput (e.g. 2,500 req/s
+  ingestion, ~75 deliveries/s end-to-end against mock receiver).
+- `docs/INTERVIEW_NOTES.md`: Design notes detailing engineering requirements and trade-offs.
+
+
+====================================================================================================
+6. HOW TO RUN THE PROJECT AND SEE IT IN ACTION
+====================================================================================================
+
+You only need two commands to run and test everything from scratch:
+
+Step 1: Start the entire system in Docker
+  docker compose down -v
+  docker compose up -d --build
+
+Step 2: Run the automated demo walkthrough
+  python scripts/demo.py
+
+What you will see:
+You will watch the terminal print out all 10 steps in real-time, proving that:
+- The API is healthy.
+- The Worker container is actively claiming and delivering webhooks.
+- Idempotency prevents duplicates.
+- Downstream outages automatically trip the Circuit Breaker.
+- Dead deliveries can be replayed with one click.
+- Everything is tracked in PostgreSQL and Prometheus metrics.
+
+====================================================================================================
+                                       END OF GUIDE
+====================================================================================================

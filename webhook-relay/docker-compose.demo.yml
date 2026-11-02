@@ -1,0 +1,8 @@
+# Demo-only override: short retry delays so a delivery can exhaust its retries in seconds.
+# Usage:  docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d
+# NEVER use together with docker-compose.prod.yml.
+services:
+  worker:
+    environment:
+      RETRY_BASE_DELAY: "1"
+      RETRY_MAX_DELAY: "2"
