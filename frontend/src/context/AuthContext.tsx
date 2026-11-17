@@ -1,4 +1,5 @@
 import React, { createContext, useContext, useEffect, useState, useCallback } from 'react';
+import { useQueryClient } from '@tanstack/react-query';
 import { api, getAuthToken, setAuthToken, UNAUTHORIZED_EVENT } from '../api/client';
 import { LoginRequest, SignupRequest, RequestOtpRequest, VerifyOtpSignupRequest, RequestOtpResponse } from '../api/types';
 
@@ -20,6 +21,7 @@ const AuthContext = createContext<AuthContextType | undefined>(undefined);
 const USER_EMAIL_KEY = 'relay_user_email';
 
 export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children }) => {
+  const queryClient = useQueryClient();
   const [token, setToken] = useState<string | null>(() => getAuthToken());
   const [email, setEmail] = useState<string | null>(() => {
     try {
@@ -32,6 +34,8 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
 
   // Sync token changes to client store
   const updateAuth = useCallback((newToken: string | null, newEmail: string | null) => {
+    // Cached tenant data must never survive a login or logout.
+    queryClient.clear();
     setToken(newToken);
     setEmail(newEmail);
     setAuthToken(newToken);
@@ -44,7 +48,7 @@ export const AuthProvider: React.FC<{ children: React.ReactNode }> = ({ children
     } catch {
       // Ignore
     }
-  }, []);
+  }, [queryClient]);
 
   const login = async (data: LoginRequest) => {
     const res = await api.auth.login(data);

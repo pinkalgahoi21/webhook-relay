@@ -118,7 +118,7 @@ export const DeliveriesPage: React.FC = () => {
       </div>
 
       {/* Deliveries Table Card */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
         {isLoading ? (
           <div className="p-6">
             <TableSkeleton rows={5} cols={5} />

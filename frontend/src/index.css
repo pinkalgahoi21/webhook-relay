@@ -4,27 +4,135 @@
 
 @layer base {
   :root {
-    --color-bg: #f8fafc;
+    --color-bg: #ffffff;
     --color-surface: #ffffff;
-    --color-text: #0f172a;
-    --color-border: #e2e8f0;
+    --color-text: #18181b;
+    --color-border: #e4e4e7;
   }
 
   .dark {
-    --color-bg: #090d16;
-    --color-surface: #111827;
-    --color-text: #f9fafb;
-    --color-border: #1f2937;
+    --color-bg: #09090b;
+    --color-surface: #18181b;
+    --color-text: #fafafa;
+    --color-border: #27272a;
   }
 
   body {
     background-color: var(--color-bg);
     color: var(--color-text);
-    font-family: 'Inter', system-ui, -apple-system, sans-serif;
+    font-family:
+      'Inter',
+      system-ui,
+      -apple-system,
+      sans-serif;
+    -webkit-font-smoothing: antialiased;
+    font-size: 13px;
   }
 
-  code, pre, .font-mono {
+  code,
+  pre,
+  .font-mono {
     font-family: 'JetBrains Mono', Consolas, monospace;
+  }
+}
+
+@layer components {
+  .relay-sidebar {
+    background: #fafafa;
+    border-right: 1px solid var(--color-border);
+  }
+  .dark .relay-sidebar {
+    background: #101012;
+  }
+  .relay-nav-active {
+    background: #eaeaec;
+    color: #18181b;
+  }
+  .dark .relay-nav-active {
+    background: #27272a;
+    color: #fafafa;
+  }
+  .relay-icon-button {
+    @apply inline-flex items-center justify-center rounded-md p-1.5 text-slate-400 transition-colors hover:bg-slate-100 hover:text-slate-900 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-slate-400 dark:hover:bg-slate-800 dark:hover:text-white;
+  }
+  .relay-panel {
+    @apply overflow-hidden rounded-lg border border-slate-200 bg-white dark:border-slate-800 dark:bg-slate-950;
+  }
+  .relay-panel-heading {
+    @apply flex min-h-12 items-center justify-between gap-3 border-b border-slate-100 px-5 py-3 dark:border-slate-800;
+  }
+  .relay-panel-heading h2 {
+    @apply text-xs font-medium tracking-normal;
+  }
+  .relay-muted-label {
+    @apply text-[10px] text-slate-400;
+  }
+  .relay-panel-footer {
+    @apply flex items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/60 px-5 py-3 text-[10px] text-slate-500 dark:border-slate-800 dark:bg-slate-900/30;
+  }
+  a.relay-panel-footer {
+    @apply transition-colors hover:bg-slate-100 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-white;
+  }
+  .relay-stat-cell {
+    border-right: 1px solid var(--color-border);
+  }
+  .relay-stat-cell:nth-child(2) {
+    border-right: 0;
+  }
+  .relay-stat-cell:nth-child(-n + 2) {
+    border-bottom: 1px solid var(--color-border);
+  }
+  .relay-stat-cell:last-child {
+    border-right: 0;
+  }
+  .relay-content table thead {
+    @apply bg-slate-50/70 text-slate-400 dark:bg-slate-900/50;
+  }
+  .relay-content table th {
+    @apply border-b border-slate-100 px-4 py-2.5 text-[10px] font-medium normal-case tracking-normal dark:border-slate-800;
+  }
+  .relay-content table td {
+    @apply px-4 py-3;
+  }
+  .relay-content table tbody tr {
+    @apply border-b border-slate-100 transition-colors last:border-b-0 hover:bg-slate-50/70 dark:border-slate-800 dark:hover:bg-slate-900/50;
+  }
+  .relay-content .shadow-sm {
+    box-shadow: none;
+  }
+  .relay-content > div > div:first-child h2 {
+    @apply text-[25px] font-semibold tracking-[-0.045em];
+  }
+  .relay-content > div > div:first-child p {
+    @apply text-xs leading-relaxed;
+  }
+  .relay-auth {
+    background-image: radial-gradient(#d4d4d8 0.5px, transparent 0.5px);
+    background-size: 20px 20px;
+  }
+  .dark .relay-auth {
+    background-image: radial-gradient(#27272a 0.5px, transparent 0.5px);
+  }
+  .relay-auth > div:last-child {
+    @apply rounded-xl bg-white p-2 dark:bg-slate-950;
+  }
+}
+
+@media (min-width: 1280px) {
+  .relay-stat-cell:nth-child(2) {
+    border-right: 1px solid var(--color-border);
+  }
+  .relay-stat-cell:nth-child(-n + 2) {
+    border-bottom: 0;
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    transition-duration: 0.01ms !important;
   }
 }
 
@@ -54,4 +162,3 @@
 .dark ::-webkit-scrollbar-thumb:hover {
   background: #475569;
 }
-

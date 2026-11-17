@@ -61,7 +61,7 @@ export const Modal: React.FC<ModalProps> = ({
 
         {/* Modal content */}
         <div
-          className={`relative transform overflow-hidden rounded-2xl bg-white dark:bg-slate-900 text-left shadow-2xl transition-all sm:my-8 w-full ${maxWidthClass} border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200`}
+          className={`relative transform overflow-hidden rounded-lg bg-white dark:bg-slate-900 text-left shadow-2xl transition-all sm:my-8 w-full ${maxWidthClass} border border-slate-200 dark:border-slate-800 animate-in fade-in zoom-in-95 duration-200`}
         >
           {(title || description) && (
             <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800/80 px-6 py-4">

@@ -4,12 +4,13 @@ test.describe('Webhook Relay E2E Smoke Flow', () => {
   const randomSuffix = Math.random().toString(36).substring(2, 8);
   const testEmail = `tenant_${randomSuffix}@example.com`;
   const testPassword = 'SecurePassword123!';
-  const testEndpointUrl = `https://httpbin.org/post?test=${randomSuffix}`;
+  // Registration only: a public literal IP keeps this smoke test independent of DNS.
+  const testEndpointUrl = `https://8.8.8.8/webhook?test=${randomSuffix}`;
 
   test('Signup with OTP -> Login -> Create Endpoint -> Reveal Secret', async ({ page }) => {
     // 1. Visit signup page
     await page.goto('/signup');
-    await expect(page.getByRole('heading', { name: /create tenant account/i })).toBeVisible();
+    await expect(page.getByRole('heading', { name: /create tenant account/i })).toBeVisible({ timeout: 15000 });
 
     // 2. Fill registration form (Step 1)
     await page.getByLabel(/email address/i).fill(testEmail);
@@ -39,8 +40,8 @@ test.describe('Webhook Relay E2E Smoke Flow', () => {
     await expect(page.getByRole('heading', { name: /system overview/i })).toBeVisible({ timeout: 15000 });
 
     // 7. Navigate to Endpoints page
-    await page.getByRole('link', { name: /endpoints/i }).click();
-    await expect(page.getByRole('heading', { name: /webhook endpoints/i })).toBeVisible();
+    await page.getByRole('link', { name: 'Endpoints', exact: true }).click();
+    await expect(page.getByRole('heading', { name: 'Webhook Endpoints', exact: true })).toBeVisible();
 
     // 8. Open "Add Endpoint" modal
     await page.getByRole('button', { name: /add endpoint/i }).click();

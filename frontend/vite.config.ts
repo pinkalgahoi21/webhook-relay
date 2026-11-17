@@ -16,14 +16,17 @@ export default defineConfig(({ mode }) => {
     server: {
       port: 5173,
       proxy: {
-        // Proxy /api/* calls to backend root (e.g. /api/auth/login -> http://localhost:8000/auth/login)
-        '/api': {
+        '^/(?:docs(?:/.*)?|redoc|openapi\\.json)$': {
           target: backendTarget,
           changeOrigin: true,
-          rewrite: (p) => p.replace(/^\/api/, ''),
+        },
+        // Proxy /api/* calls to backend root (e.g. /api/auth/login -> http://localhost:8000/auth/login)
+        '^/api(?:/|$)': {
+          target: backendTarget,
+          changeOrigin: true,
+          rewrite: (p) => p.replace(/^\/api(?=\/|$)/, ''),
         },
       },
     },
   };
 });
-

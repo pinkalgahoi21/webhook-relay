@@ -26,6 +26,9 @@ def send_otp_email(to_email: str, otp: str) -> bool:
 
     # If SMTP is not configured, log to console
     if not settings.smtp_host:
+        if settings.app_env.lower() not in ("development", "dev", "test"):
+            logger.error("SMTP is not configured; verification email cannot be sent")
+            return False
         logger.info(
             "SMTP not configured. OTP generated for verification.",
             to_email=to_email,

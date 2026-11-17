@@ -1,0 +1,13 @@
+# Optional local preview: simulate verification email instead of sending SMTP mail.
+# docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build
+# Do not combine with docker-compose.prod.yml.
+services:
+  api:
+    environment:
+      APP_ENV: development
+      ALLOW_LOCAL_RECEIVER: 'true'
+      SMTP_HOST: ''
+  worker:
+    environment:
+      APP_ENV: development
+      ALLOW_LOCAL_RECEIVER: 'true'

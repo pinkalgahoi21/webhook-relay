@@ -23,6 +23,7 @@ import httpx
 from app.config import settings
 from app.db import SessionLocal
 from app.redis_client import get_redis
+from app.security.transport import WebhookTransport
 from app.services.delivery import (
     ClaimedDelivery,
     claim_deliveries,
@@ -61,7 +62,9 @@ async def process_batch(
     semaphore = asyncio.Semaphore(settings.worker_concurrency)
     r = get_redis() if use_circuit_breaker else None
 
-    async with httpx.AsyncClient() as client:
+    async with httpx.AsyncClient(
+        transport=WebhookTransport(settings.allow_local_receiver), trust_env=False,
+    ) as client:
         async def _dispatch_and_record(delivery: ClaimedDelivery):
             async with semaphore:
                 result = await dispatch_single_delivery(

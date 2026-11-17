@@ -1,241 +1,190 @@
-# Webhook Relay — Production Deployment Guide
+# Production deployment and operations
 
-This guide details how to build, tag, push, and deploy **Webhook Relay** (both the FastAPI Ingestion API + AsyncIO Delivery Worker and the React + Vite Dashboard) using Docker container images.
+Run all Compose commands from the repository root. The supported production topology merges `docker-compose.yml` and `docker-compose.prod.yml`. Backend-only copies have been removed to avoid divergent deployments.
 
----
+Read the [project guide](docs/PROJECT_GUIDE.md) for runtime behavior, the [API guide](docs/API.md) for integration, and [development](docs/DEVELOPMENT.md) for local-only tools. Do not combine production with the local/demo overrides.
 
-## 🏗 Architecture & Container Topology
+## 1. Requirements and topology
 
-```mermaid
-flowchart TD
-    Internet([Internet / Browsers & API Clients]) -->|HTTPS 443 / HTTP 80| Caddy[Caddy Reverse Proxy & Auto Let's Encrypt]
+Provide a Linux container host, running Docker Engine, Compose 2.24.4 or newer, a public domain pointing at the host, persistent disk, and a working SMTP provider. Choose compute/database resources based on your own measured workload; this repository does not establish a universal production capacity or a cloud pricing guarantee.
 
-    subgraph Internal Docker Network
-        Caddy -->|/api/* & Backend Routes| API[FastAPI Ingestion API :8000]
-        Caddy -->|/* Web Dashboard| UI[Frontend Nginx SPA :80]
+The public entry point is Caddy on ports 80/443. It obtains/renews TLS certificates, routes `/api/*` to the API, and routes dashboard pages to the Nginx frontend. The API and worker share PostgreSQL and Redis on the internal Compose network. The worker can reach customer webhook destinations directly.
 
-        API -->|Atomic Event & Delivery Commits| Postgres[(PostgreSQL 16)]
-        API -->|Rate Limiting Fixed-Window| Redis[(Redis 7)]
+The production override removes host database/cache/frontend ports, binds API port 8000 to loopback, and keeps worker metrics bound to loopback port 9100. The mock receiver is excluded unless its development-only profile is explicitly enabled; do not enable it for production.
 
-        Worker[AsyncIO Delivery Worker] -->|SELECT FOR UPDATE SKIP LOCKED| Postgres
-        Worker -->|Circuit Breaker State| Redis
-        Worker -->|Signed HMAC-SHA256 Webhooks| Destinations[Customer Endpoints]
-    end
-```
+Allow public DNS, certificate issuance, and destination HTTPS egress appropriate to the deployment. Protect SSH/host administration separately. Keep backups off the application host and test their restoration. Caddy's own certificate/configuration volumes must persist across container recreation.
 
-### Security Properties
-1. **Zero Database / Cache Exposure**: PostgreSQL and Redis bind only to internal Docker networks; their ports (5432 and 6379) are completely unexposed to the public internet.
-2. **Reverse Proxy Isolation**: Caddy exposes only standard ports 80 and 443 with automated Let's Encrypt SSL/TLS.
-3. **Internal Metrics Protection**: Public requests to `/metrics` receive an explicit `403 Forbidden`. Internal metrics remain accessible on `127.0.0.1:8000/metrics` or `127.0.0.1:9100` for Prometheus scraping over SSH tunnels.
-4. **Non-Root Execution**: Backend containers run under an unprivileged `appuser:appgroup` system user (UID 10001).
+## 2. Configure secrets and email
 
----
+For a fresh installation, copy the root `.env.example` to `.env`. If migrating an existing database, preserve the existing Fernet key and review the existing configuration instead of replacing it.
 
-## 📋 Prerequisites
+Generate independent random values on a trusted machine. These Python standard-library commands do not require importing this application:
 
-Before deploying to production, ensure you have:
-1. **A Linux Server / VPS** (Ubuntu 22.04 LTS or 24.04 LTS recommended, 2 vCPU, 2-4 GB RAM).
-2. **Docker Engine & Docker Compose v2** installed on the server.
-3. **A Domain or Subdomain** (e.g. `relay.yourdomain.com`) with a DNS **A record** pointing to your server's public IP address.
-4. **An SMTP Provider** (Gmail App Password, SendGrid, Amazon SES, or Brevo) for sending 6-digit OTP account verification emails.
-
----
-
-## 🚀 Option 1: Single-Server VPS Deployment (Recommended)
-
-This is the fastest, cleanest way to run the entire stack on any VPS or cloud server.
-
-### Step 1: Clone Repository on Server
 ```bash
-git clone https://github.com/your-org/webhook-relay.git /opt/webhook-relay
-cd /opt/webhook-relay
-```
-
-### Step 2: Configure Production `.env`
-Copy the template:
-```bash
-cp .env.example .env
-```
-
-Generate secure production secrets:
-```bash
-# Generate 32-character hex JWT Secret:
 python3 -c "import secrets; print(secrets.token_hex(32))"
-
-# Generate 32-byte Fernet Encryption Key:
-python3 -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
-
-# Generate strong Postgres Password:
+python3 -c "import base64,secrets; print(base64.urlsafe_b64encode(secrets.token_bytes(32)).decode())"
 python3 -c "import secrets; print(secrets.token_urlsafe(24))"
 ```
 
-Edit your `.env` file (`nano .env`):
-```env
-# Database
+Use the results as the JWT secret, Fernet key, and database password respectively. URL-safe password characters avoid ambiguity in a composed database URL. If you intentionally use reserved URI characters, provide a correctly percent-encoded `DOCKER_DATABASE_URL` rather than an unescaped interpolated URL.
+
+Example structure (replace the placeholders):
+
+```dotenv
 POSTGRES_USER=relay
-POSTGRES_PASSWORD=your_generated_postgres_password
+POSTGRES_PASSWORD=REPLACE_WITH_RANDOM_DATABASE_PASSWORD
 POSTGRES_DB=relay
-
-# Security Credentials
-JWT_SECRET=your_generated_jwt_secret_min_32_chars
-FERNET_KEY=your_generated_fernet_key_base64
-
-# Production Environment
+JWT_SECRET=REPLACE_WITH_INDEPENDENT_RANDOM_SECRET_AT_LEAST_32_CHARACTERS
+FERNET_KEY=REPLACE_WITH_VALID_FERNET_KEY
 APP_ENV=production
 ALLOW_LOCAL_RECEIVER=false
-
-# Domain pointed to server IP (Caddy automatically fetches Let's Encrypt TLS)
-DOMAIN=relay.yourdomain.com
-
-# SMTP Email Configuration (for OTP verification)
-SMTP_HOST=smtp.gmail.com
+DOMAIN=relay.example.com
+SMTP_HOST=smtp.example.com
 SMTP_PORT=587
-SMTP_USER=you@example.com
-SMTP_PASSWORD=your-app-password
-SMTP_FROM_EMAIL=you@example.com
+SMTP_USER=REPLACE_WITH_SMTP_USERNAME
+SMTP_PASSWORD=REPLACE_WITH_SMTP_PASSWORD
+SMTP_FROM_EMAIL=relay@example.com
 SMTP_TLS=true
 ```
 
-### Step 3: Launch Production Stack
-Run Docker Compose with the production override:
+Do not put real secrets into Git, command transcripts, screenshots, or issue reports. Restrict access to the `.env` file on the server. Preserve the original `FERNET_KEY` separately from database dumps: an unrelated replacement key cannot decrypt existing destination secrets. JWT secret replacement invalidates old tokens but does not rotate endpoint secrets.
+
+Production rejects known development JWT/Fernet values and refuses `ALLOW_LOCAL_RECEIVER=true`. SMTP failures or unavailable Redis return signup errors; there is no production console-code fallback or direct-signup bypass. Verify mail delivery using an address you control before exposing signup to users.
+
+## 3. Build and start from source
+
+Place the repository on the server, complete `.env`, and run:
+
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build
+docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
 ```
 
-That's it!
-* Caddy automatically provisions a valid SSL certificate for `relay.yourdomain.com`.
-* Database migrations run automatically via Alembic.
-* Your web dashboard is live at `https://relay.yourdomain.com`.
-* API endpoints are live at `https://relay.yourdomain.com/events`, `/health`, etc.
+`config --quiet` checks the merged model without printing expanded secrets. The API applies Alembic migrations before Uvicorn starts. A healthy API/database does not prove that SMTP, the public domain, or receiver delivery works; perform the checks below.
 
----
+Keep the same Compose project name on subsequent commands. If you use `-p NAME` or `COMPOSE_PROJECT_NAME`, changing it selects different containers/networks/volumes. Never accidentally start a new empty database and mistake it for an upgrade of the original project.
 
-## 📦 Option 2: Docker Image Registry Deployment (Push & Pull)
+Published routes:
 
-If you use CI/CD (GitHub Actions, GitLab CI) or want to deploy pre-built Docker images without compiling on the server:
+- `https://YOUR_DOMAIN/`: dashboard.
+- `/events`, `/endpoints`, `/deliveries`, `/api-keys`, `/test-event`, `/settings`: dashboard pages.
+- `/api/auth/...`, `/api/events`, `/api/endpoints`, `/api/api-keys`, `/api/deliveries`: API routes.
+- `/health`, `/docs`, `/redoc`, `/openapi.json`: root health/API-reference routes.
+- `/metrics` and `/api/metrics`: denied publicly by Caddy.
 
-### Step 1: Build & Push Images from Local Machine
-Using the included build script:
+The doubled word in `/api/api-keys` is intentional: `/api` is the deployment prefix and `/api-keys` is the router path.
 
-**On Windows (PowerShell):**
+## 4. Prebuilt registry images
+
+The API, worker, and local mock receiver share the backend Dockerfile. Build/publish from the repository root using the supplied scripts after signing in to the intended registry:
+
+```bash
+./scripts/build-and-push.sh YOUR_REGISTRY_NAMESPACE v1.0.0
+```
+
+PowerShell:
+
 ```powershell
-.\scripts\build-and-push.ps1 -RegistryUser "yourdockerhubusername" -Tag "v1.0.0"
+.\scripts\build-and-push.ps1 -RegistryUser 'YOUR_REGISTRY_NAMESPACE' -Tag 'v1.0.0'
 ```
 
-**On Linux / macOS (Bash):**
-```bash
-chmod +x ./scripts/build-and-push.sh
-./scripts/build-and-push.sh yourdockerhubusername v1.0.0
+These scripts publish images to the specified registry. Prefer immutable release tags/digests and retain a known working version for rollback. The scripts build for the active Docker platform; a multi-architecture release requires an intentional buildx/platform workflow.
+
+On the server set:
+
+```dotenv
+API_IMAGE=YOUR_REGISTRY_NAMESPACE/webhook-relay-api:v1.0.0
+WORKER_IMAGE=YOUR_REGISTRY_NAMESPACE/webhook-relay-api:v1.0.0
+FRONTEND_IMAGE=YOUR_REGISTRY_NAMESPACE/webhook-relay-frontend:v1.0.0
 ```
 
-Or manually with standard Docker commands:
-```bash
-# 1. Login to Docker Hub or GHCR
-docker login
+Keep the root Compose files and `webhook-relay/Caddyfile` at their existing relative paths. With registry images, the server does not need to rebuild source:
 
-# 2. Build and push backend image (FastAPI + Worker)
-docker build -t yourdockerhub/webhook-relay-api:v1.0.0 ./webhook-relay
-docker push yourdockerhub/webhook-relay-api:v1.0.0
-
-# 3. Build and push frontend image (React Dashboard + Nginx)
-docker build -t yourdockerhub/webhook-relay-frontend:v1.0.0 ./frontend
-docker push yourdockerhub/webhook-relay-frontend:v1.0.0
-```
-
-### Step 2: Deploy on Server Using Image Overrides
-On your production server, download just `docker-compose.yml`, `docker-compose.prod.yml`, and `Caddyfile`.
-
-In your `.env` file, specify your images:
-```env
-API_IMAGE=yourdockerhub/webhook-relay-api:v1.0.0
-WORKER_IMAGE=yourdockerhub/webhook-relay-api:v1.0.0
-FRONTEND_IMAGE=yourdockerhub/webhook-relay-frontend:v1.0.0
-```
-
-Then launch without rebuilding:
 ```bash
 docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d
+docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-build --wait
 ```
 
----
+Do not run the build/publish helpers against a registry namespace you do not intend to update. Local UI verification does not itself publish an image or deploy a public site.
 
-## ☁️ Option 3: Managed Cloud Platforms
+## 5. Verify the deployment
 
-You can also deploy Webhook Relay across managed container platforms:
-
-| Platform | Recommended Services Setup |
-|---|---|
-| **Render** | 1 Web Service (`webhook-relay-api`, port 8000), 1 Background Worker (`python -m app.worker`), 1 Static Site (`frontend/dist`), Managed Postgres + Managed Redis. |
-| **Railway** | Deploy via Dockerfile: 1 API service, 1 Worker service, 1 Frontend service, connected to Railway Redis & Postgres plugins. |
-| **Fly.io** | Deploy `fly.toml` with multi-process support (`api` and `worker`), attach Fly Postgres & Redis. |
-| **Coolify / CapRover** | Deploy directly via the included `docker-compose.prod.yml` with 1-click self-hosting. |
-
----
-
-## 🔍 Verification & Health Checks
-
-Verify your deployment once running:
-
-1. **Check Container Status**:
-   ```bash
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
-   ```
-   All services (`postgres`, `redis`, `api`, `worker`, `frontend`, `caddy`) should display `healthy` or `running`.
-
-2. **Verify Public Health Probe**:
-   ```bash
-   curl -i https://relay.yourdomain.com/health
-   ```
-   Expected response:
-   ```json
-   HTTP/2 200
-   {"status":"ok","db":"ok","redis":"ok"}
-   ```
-
-3. **Verify Protected Metrics**:
-   ```bash
-   curl -i https://relay.yourdomain.com/metrics
-   ```
-   Expected response:
-   ```
-   HTTP/2 403 Forbidden
-   ```
-
-4. **View Real-Time Logs**:
-   ```bash
-   # All containers
-   docker compose -f docker-compose.yml -f docker-compose.prod.yml logs -f
-
-   # Ingestion API only
-   docker compose logs -f api
-
-   # Async Delivery Worker only
-   docker compose logs -f worker
-   ```
-
----
-
-## 🛠 Maintenance & Disaster Recovery
-
-### Database Backup
-Perform an online backup without downtime:
 ```bash
-docker compose exec -t postgres pg_dump -U relay relay > backup_$(date +%F_%T).sql
+docker compose -f docker-compose.yml -f docker-compose.prod.yml ps
+curl -i https://YOUR_DOMAIN/health
+curl -i https://YOUR_DOMAIN/metrics
+curl -i https://YOUR_DOMAIN/api/metrics
+docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail 100 api worker caddy
 ```
 
-### Database Restore
+Expect database health to be `ok` and both public metrics requests to return 403. Redis is reported separately: when it fails but PostgreSQL is healthy, the API deliberately still returns HTTP 200 with `redis: degraded`. Treat that as an operational issue even though ingestion can continue. Nginx `/health` is only a frontend-server probe.
+
+Then verify the user workflow:
+
+1. Load the dashboard over HTTPS and navigate directly to `/events` and `/api-keys` to confirm SPA routing.
+2. Register using a real mailbox you control and verify that SMTP delivers the code.
+3. Log in, create an API key and an HTTPS endpoint you control, and save both one-time secrets.
+4. Submit a synthetic event with an idempotency key through `/api/events`.
+5. Verify the receiver's raw-body HMAC, its metadata headers, and the dashboard delivery/attempt outcome.
+6. Resubmit the same event/key and confirm a duplicate 200 response without extra fan-out.
+
+Do not use the local mock receiver, development OTP shortcuts, or benchmark outage tools for this public verification. A valid TLS certificate and a successful signed delivery must be checked in the actual hosting environment.
+
+## 6. Monitoring and tuning
+
+Collect API metrics locally at `http://127.0.0.1:8000/metrics` and worker dispatch metrics at `http://127.0.0.1:9100/metrics`, or use the internal Docker network. Configure your own protected monitoring path/SSH tunnel; do not expose those ports publicly just to make scraping convenient.
+
+Monitor queue age/depth, `dead` deliveries, worker attempt progress, dependency failures, database disk/WAL growth, container restarts, SMTP errors, and TLS expiry/renewal. The worker's health check is a database connection check, not a guarantee that deliveries are progressing. API and worker counters are process-local and must be scraped separately.
+
+Pydantic settings are read from the container's environment. Adding a commented tuning value to the root `.env` alone does not forward it into a service unless the Compose configuration references it. To tune worker concurrency/batch/timeouts, create an explicit environment override for the worker. Ensure leases outlive the expected batch duration and account for database/network overhead. See [configuration](docs/PROJECT_GUIDE.md#8-configuration).
+
+The project does not include automated audit retention, monitoring servers, alert rules, or a backup scheduler. Implement those deliberately for your workload. The reserved `ATTEMPTS_RETENTION_DAYS` field does not perform pruning.
+
+## 7. Backup and restore
+
+The following Bash examples use default database/user names; substitute configured values. Run them from the same project directory with the same project name. Use a trusted backup destination and restrict file access.
+
+### Backup
+
 ```bash
-cat backup_2026-11-02.sql | docker compose exec -T postgres psql -U relay relay
+set -o pipefail
+docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
+  pg_dump -U relay -d relay --clean --if-exists | gzip > relay-backup.sql.gz
 ```
 
-### Rolling Updates
-When deploying a new version with zero downtime:
+`-T` disables pseudo-TTY allocation so the dump stream stays suitable for pipelines. `pipefail` prevents a failed database dump from looking successful just because gzip exited cleanly. Copy successful backups to an independent system and record the matching application/migration version.
+
+Back up the Fernet key through an independent secret store, not alongside an unencrypted database dump. Back up other deployment configuration and retain access to the appropriate image versions. Redis persistence holds OTP/rate/breaker state; the authoritative accepted-event and delivery records are in PostgreSQL.
+
+### Restore
+
+Restore only to the intended target and plan downtime. These commands replace database objects contained in a dump made with `--clean`:
+
 ```bash
-# Pull new images or rebuild
-docker compose -f docker-compose.yml -f docker-compose.prod.yml pull
-
-# Recreate containers in place
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --no-deps api worker frontend
+docker compose -f docker-compose.yml -f docker-compose.prod.yml stop api worker
+set -o pipefail
+gunzip -c relay-backup.sql.gz | \
+  docker compose -f docker-compose.yml -f docker-compose.prod.yml exec -T postgres \
+  psql -v ON_ERROR_STOP=1 -U relay -d relay
+docker compose -f docker-compose.yml -f docker-compose.prod.yml start api worker
 ```
 
+Check command exit status before restarting writers. Restore the matching Fernet key/configuration, verify schema revision and row counts in a separate rehearsal first, and test a controlled delivery. Do not claim disaster recovery is validated merely because a dump file exists.
+
+## 8. Updates and rollback
+
+Before an update, take a verified backup, retain current image identifiers, review migrations, and preserve secrets. Pull/build the new images, then recreate the stack with the same Compose files/project. API startup applies the new migration head.
+
+Single-instance services can briefly restart; the supplied stack is not a zero-downtime rolling-deployment controller. Database changes may make an old application image incompatible. An image rollback is not necessarily a schema rollback; test downgrade/restore strategy before relying on it.
+
+Avoid `docker compose down -v` during upgrades. It deletes named data volumes. Stop/recreate containers without deleting volumes, and use a deliberate separate process for retention or decommissioning.
+
+## 9. Troubleshooting
+
+- **Production refuses to start:** inspect configuration validation without publishing secrets. Check strong JWT/Fernet values, `ALLOW_LOCAL_RECEIVER=false`, and required database/domain variables.
+- **Signup reports verification unavailable:** check Redis and SMTP credentials, sender permission, provider TLS/port expectations, and delivery logs. Production does not return a development code.
+- **Every endpoint fails decryption after a move:** the database likely has ciphertext from a different Fernet key. Restore the original key; generating another random key is not a repair.
+- **Dashboard route returns API JSON:** use the current Caddy/Nginx configurations and `/api` API prefix; do not restore the old broad root business-route matcher.
+- **New code is not visible:** rebuild/pull the intended frontend image and recreate its container; changing host files alone does not edit an already-built image.
+- **Queue does not move:** verify worker logs/activity, active endpoint status, `next_attempt_at`, leases, Redis breaker state, and outbound DNS/TLS/network reachability.
+- **Data appears empty:** confirm the Compose project name and mounted PostgreSQL volume before changing anything. Do not delete volumes to troubleshoot.

@@ -31,7 +31,7 @@ export const AppLayout: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex bg-slate-50 dark:bg-slate-950">
+    <div className="relay-app min-h-screen flex bg-white dark:bg-slate-950">
       {/* Desktop Sidebar */}
       <div className="hidden lg:block lg:shrink-0 sticky top-0 h-screen">
         <Sidebar />
@@ -66,7 +66,7 @@ export const AppLayout: React.FC = () => {
           onOpenMobileMenu={() => setMobileOpen(true)}
           title={getPageTitle(location.pathname)}
         />
-        <main className="flex-1 p-4 sm:p-8 max-w-7xl w-full mx-auto">
+        <main className="relay-content flex-1 px-5 py-7 sm:px-8 sm:py-9 max-w-[1440px] w-full mx-auto">
           <Outlet />
         </main>
       </div>

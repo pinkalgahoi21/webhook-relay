@@ -202,7 +202,7 @@ export const TestEventPage: React.FC = () => {
         <div className="lg:col-span-2 space-y-5">
           <form
             onSubmit={handleSend}
-            className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4"
+            className="p-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4"
           >
             {/* API Key */}
             <div>
@@ -329,7 +329,7 @@ export const TestEventPage: React.FC = () => {
           {/* Response Inspector */}
           {result && (
             <div
-              className={`p-5 rounded-2xl border text-xs sm:text-sm animate-in fade-in duration-200 ${
+              className={`p-5 rounded-lg border text-xs sm:text-sm animate-in fade-in duration-200 ${
                 result.isError
                   ? 'border-rose-200 bg-rose-50/70 dark:border-rose-900/60 dark:bg-rose-950/40 text-rose-950 dark:text-rose-100'
                   : result.status === 200
@@ -364,7 +364,7 @@ export const TestEventPage: React.FC = () => {
 
         {/* Info Column */}
         <div className="space-y-4">
-          <div className="p-5 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-3">
+          <div className="p-5 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 text-xs space-y-3">
             <div className="flex items-center gap-2 font-semibold text-slate-900 dark:text-slate-100 text-sm">
               <Info className="w-4 h-4 text-indigo-500" />
               <span>Status Code Reference</span>

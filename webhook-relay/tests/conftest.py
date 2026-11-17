@@ -53,7 +53,7 @@ TestingSessionLocal = sessionmaker(
 )
 
 
-@pytest.fixture(scope="session", autouse=True)
+@pytest.fixture(scope="session")
 def verify_db_connection():
     """
     Verify the DB is reachable before running any tests.
@@ -65,7 +65,7 @@ def verify_db_connection():
 
 
 @pytest.fixture()
-def db_session() -> Session:
+def db_session(verify_db_connection) -> Session:
     """
     Yield a DB session wrapped in an outer transaction.
     After each test, roll back the outer transaction so the test leaves
@@ -83,7 +83,7 @@ def db_session() -> Session:
     # Start the outer transaction that we will always roll back
     trans = connection.begin()
 
-    session = TestingSessionLocal(bind=connection)
+    session = TestingSessionLocal(bind=connection, join_transaction_mode="create_savepoint")
 
     yield session
 

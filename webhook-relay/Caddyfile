@@ -4,7 +4,8 @@
 {$DOMAIN:api.example.com} {
     # Block internal Prometheus metrics from the public internet with an explicit 403 Forbidden.
     # Metrics remain accessible locally on the host at http://127.0.0.1:8000/metrics (e.g. for Prometheus or SSH tunneling).
-    respond /metrics "Forbidden" 403
+    @metrics path /metrics /metrics/* /api/metrics /api/metrics/*
+    respond @metrics "Forbidden" 403
 
     # Reverse proxy /api/* to the FastAPI application container
     handle_path /api/* {
@@ -17,7 +18,7 @@
     }
 
     # Reverse proxy root backend API endpoints for external API clients & Swagger UI
-    @backend_routes path /auth* /endpoints* /events* /deliveries* /api-keys* /health /docs* /redoc* /openapi.json
+    @backend_routes path /health /docs /docs/* /redoc /redoc/* /openapi.json
     handle @backend_routes {
         reverse_proxy api:8000 {
             header_up Host {host}

@@ -46,7 +46,7 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Account Info */}
-      <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="p-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <h3 className="font-semibold text-sm uppercase tracking-wider text-slate-500">
           Tenant Identity
         </h3>
@@ -74,7 +74,7 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Appearance / Theme */}
-      <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="p-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <h3 className="font-semibold text-sm uppercase tracking-wider text-slate-500">
           Appearance Theme
         </h3>
@@ -118,7 +118,7 @@ export const SettingsPage: React.FC = () => {
       </div>
 
       {/* Backend & Health Status */}
-      <div className="p-6 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
+      <div className="p-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm space-y-4">
         <div className="flex items-center justify-between">
           <h3 className="font-semibold text-sm uppercase tracking-wider text-slate-500">
             Backend Target & Connectivity

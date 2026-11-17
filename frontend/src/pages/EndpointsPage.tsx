@@ -35,6 +35,7 @@ export const EndpointsPage: React.FC = () => {
   const { data: endpoints, isLoading, error } = useQuery({
     queryKey: ['endpoints'],
     queryFn: () => api.endpoints.list(),
+    refetchInterval: 5000,
   });
 
   // Toggle status mutation
@@ -99,7 +100,7 @@ export const EndpointsPage: React.FC = () => {
       </div>
 
       {/* Main Table Card */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
         {isLoading ? (
           <div className="p-6">
             <TableSkeleton rows={4} cols={5} />

@@ -55,8 +55,8 @@ export const EventsPage: React.FC = () => {
 
   // Query deliveries to show related deliveries inside drawer
   const { data: allDeliveries } = useQuery({
-    queryKey: ['deliveries-all'],
-    queryFn: () => api.deliveries.list({ limit: 100 }),
+    queryKey: ['event-deliveries', selectedEventId],
+    queryFn: () => api.deliveries.list({ limit: 100, event_id: selectedEventId! }),
     enabled: !!selectedEventId,
   });
 
@@ -105,7 +105,7 @@ export const EventsPage: React.FC = () => {
       </div>
 
       {/* Filter Bar */}
-      <div className="p-4 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
+      <div className="p-4 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm flex flex-col sm:flex-row items-center justify-between gap-3">
         <form onSubmit={handleFilterSubmit} className="flex-1 flex items-center gap-2 w-full">
           <div className="relative flex-1">
             <Search className="w-4 h-4 absolute left-3 top-1/2 -translate-y-1/2 text-slate-400" />
@@ -129,7 +129,7 @@ export const EventsPage: React.FC = () => {
       </div>
 
       {/* Main Events Table Card */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
         {loadingEvents ? (
           <div className="p-6">
             <TableSkeleton rows={5} cols={4} />

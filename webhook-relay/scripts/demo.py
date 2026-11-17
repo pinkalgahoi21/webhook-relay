@@ -16,12 +16,13 @@ Demonstrates the complete lifecycle of Webhook Relay:
 12. Live Prometheus metrics scrape (/metrics)
 
 Usage:
-    python scripts/demo.py [--api-url http://localhost:8000] [--receiver-url http://localhost:8080]
+    python webhook-relay/scripts/demo.py [--api-url http://localhost:8000] [--receiver-url http://localhost:8080]
 """
 
 import argparse
 import json
 import os
+from pathlib import Path
 import subprocess
 import sys
 import time
@@ -30,9 +31,6 @@ from typing import Any
 
 # Ensure project root is on sys.path
 sys.path.insert(0, os.path.abspath(os.path.join(os.path.dirname(__file__), "..")))
-
-from app.config import settings
-settings.allow_local_receiver = True
 
 import httpx
 
@@ -158,6 +156,7 @@ def run_demo(api_url: str, receiver_url: str, endpoint_url: str | None = None, w
         try:
             res = subprocess.run(
                 ["docker", "compose", "ps", "worker", "--format", "json"],
+                cwd=Path(__file__).resolve().parents[2],
                 capture_output=True,
                 text=True,
                 check=False,

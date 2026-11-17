@@ -5,105 +5,129 @@ import { useTheme } from '../../context/ThemeContext';
 import {
   LayoutDashboard,
   Globe,
-  Key,
+  KeyRound,
   Layers,
   Send,
   Settings,
   LogOut,
   Sun,
   Moon,
-  Zap,
+  ArrowUpRight,
+  Webhook,
 } from 'lucide-react';
 
 export interface SidebarProps {
   onCloseMobile?: () => void;
 }
-
 export const Sidebar: React.FC<SidebarProps> = ({ onCloseMobile }) => {
   const { email, logout } = useAuth();
   const { theme, toggleTheme } = useTheme();
-
-  const navItems = [
-    { to: '/', label: 'Overview', icon: LayoutDashboard },
-    { to: '/endpoints', label: 'Endpoints', icon: Globe },
-    { to: '/api-keys', label: 'API Keys', icon: Key },
-    { to: '/events', label: 'Events', icon: Layers },
-    { to: '/deliveries', label: 'Deliveries', icon: Send },
-    { to: '/test-event', label: 'Send Test Event', icon: Zap },
-    { to: '/settings', label: 'Settings', icon: Settings },
+  const groups = [
+    {
+      label: 'Workspace',
+      items: [
+        { to: '/', label: 'Overview', icon: LayoutDashboard },
+        { to: '/endpoints', label: 'Endpoints', icon: Globe },
+        { to: '/events', label: 'Events', icon: Layers },
+        { to: '/deliveries', label: 'Deliveries', icon: Send },
+      ],
+    },
+    {
+      label: 'Developer',
+      items: [
+        { to: '/api-keys', label: 'API keys', icon: KeyRound },
+        { to: '/test-event', label: 'Send test event', icon: ArrowUpRight },
+        { to: '/settings', label: 'Settings', icon: Settings },
+      ],
+    },
   ];
-
   return (
-    <aside className="w-64 bg-white dark:bg-slate-900 border-r border-slate-200 dark:border-slate-800 flex flex-col h-full select-none">
-      {/* Brand Header */}
-      <div className="h-16 flex items-center gap-3 px-6 border-b border-slate-200 dark:border-slate-800">
-        <div className="w-9 h-9 rounded-xl bg-indigo-600 flex items-center justify-center text-white shadow-md shadow-indigo-600/20">
-          <Zap className="w-5 h-5 fill-current" />
-        </div>
-        <div>
-          <span className="font-bold text-base tracking-tight text-slate-900 dark:text-slate-100 block">
-            Webhook Relay
-          </span>
-          <span className="text-[10px] font-medium text-indigo-600 dark:text-indigo-400 block -mt-0.5 tracking-wider uppercase">
-            Delivery Platform
-          </span>
+    <aside className="relay-sidebar w-60 flex flex-col h-full select-none">
+      <div className="flex h-[76px] items-center gap-2.5 px-6">
+        <span className="flex h-8 w-8 items-center justify-center rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-900">
+          <Webhook size={21} strokeWidth={1.65} />
+        </span>
+        <span className="text-[17px] font-semibold tracking-[-0.06em]">
+          webhook<span className="font-normal text-slate-400"> / </span>relay
+        </span>
+      </div>
+      <div className="mx-4 mb-7 flex items-center gap-2.5 rounded-lg border border-slate-200 bg-white px-3 py-2.5 dark:border-slate-700 dark:bg-slate-900">
+        <span className="flex h-7 w-7 items-center justify-center rounded-md bg-slate-100 text-xs font-semibold dark:bg-slate-800">
+          W
+        </span>
+        <div className="min-w-0 flex-1">
+          <p className="text-xs font-semibold">My workspace</p>
+          <p className="mt-0.5 text-[10px] text-slate-500">
+            Webhook infrastructure
+          </p>
         </div>
       </div>
-
-      {/* Navigation Links */}
-      <nav className="flex-1 px-3 py-4 space-y-1 overflow-y-auto">
-        {navItems.map((item) => {
-          const Icon = item.icon;
-          return (
-            <NavLink
-              key={item.to}
-              to={item.to}
-              end={item.to === '/'}
-              onClick={onCloseMobile}
-              className={({ isActive }) =>
-                `flex items-center gap-3 px-3.5 py-2.5 rounded-xl text-sm font-medium transition-all ${
-                  isActive
-                    ? 'bg-indigo-50 text-indigo-700 dark:bg-indigo-950/60 dark:text-indigo-300 font-semibold'
-                    : 'text-slate-600 hover:text-slate-900 hover:bg-slate-100 dark:text-slate-400 dark:hover:text-slate-100 dark:hover:bg-slate-800/60'
-                }`
-              }
-            >
-              <Icon className="w-4 h-4 shrink-0" />
-              <span>{item.label}</span>
-            </NavLink>
-          );
-        })}
+      <nav
+        className="flex-1 space-y-7 overflow-y-auto px-3"
+        aria-label="Main navigation"
+      >
+        {groups.map((group) => (
+          <div key={group.label}>
+            <p className="mb-2 px-3 text-[10px] font-medium uppercase tracking-[0.12em] text-slate-400">
+              {group.label}
+            </p>
+            <div className="space-y-1">
+              {group.items.map(({ to, label, icon: Icon }) => (
+                <NavLink
+                  key={to}
+                  to={to}
+                  end={to === '/'}
+                  onClick={onCloseMobile}
+                  className={({ isActive }) =>
+                    `relay-nav-link flex items-center gap-3 rounded-md px-3 py-2 text-[13px] transition-colors ${isActive ? 'relay-nav-active font-medium' : 'text-slate-500 hover:bg-slate-200/50 hover:text-slate-900 dark:hover:bg-slate-800 dark:hover:text-slate-100'}`
+                  }
+                >
+                  <Icon size={16} strokeWidth={1.65} />
+                  <span>{label}</span>
+                </NavLink>
+              ))}
+            </div>
+          </div>
+        ))}
       </nav>
-
-      {/* Footer Area: User, Theme, Logout */}
-      <div className="p-3 border-t border-slate-200 dark:border-slate-800 space-y-2">
-        <div className="px-3 py-2 rounded-xl bg-slate-50 dark:bg-slate-800/50 flex items-center justify-between">
-          <div className="truncate mr-2">
-            <span className="text-[10px] uppercase font-semibold text-slate-400 block">
-              Signed in as
-            </span>
-            <span className="text-xs font-medium text-slate-800 dark:text-slate-200 truncate block">
-              {email || 'Tenant Account'}
-            </span>
+      <div className="m-4 rounded-lg border border-slate-200 bg-white p-3 dark:border-slate-800 dark:bg-slate-900">
+        <div className="flex items-center gap-2 text-xs font-medium">
+          <Webhook size={14} />
+          Built for reliable delivery
+        </div>
+        <p className="mt-1.5 text-[11px] leading-relaxed text-slate-500">
+          Your events. Every destination.
+        </p>
+      </div>
+      <div className="border-t border-slate-200 p-4 dark:border-slate-800">
+        <div className="flex items-center gap-2.5">
+          <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-slate-200 text-xs font-medium dark:bg-slate-800">
+            {email?.slice(0, 2).toUpperCase() || 'WS'}
+          </span>
+          <div className="min-w-0 flex-1">
+            <p className="text-xs font-medium">Your account</p>
+            <p className="mt-0.5 truncate text-[10px] text-slate-500">
+              {email || 'Workspace member'}
+            </p>
           </div>
           <button
             type="button"
             onClick={toggleTheme}
-            className="p-1.5 rounded-lg text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 hover:bg-slate-200/50 dark:hover:bg-slate-700/50 transition-colors"
+            className="relay-icon-button"
             aria-label="Toggle color theme"
           >
-            {theme === 'dark' ? <Sun className="w-4 h-4 text-amber-400" /> : <Moon className="w-4 h-4 text-slate-600" />}
+            {theme === 'dark' ? <Sun size={15} /> : <Moon size={15} />}
+          </button>
+          <button
+            type="button"
+            onClick={logout}
+            className="relay-icon-button"
+            aria-label="Log out"
+            title="Log out"
+          >
+            <LogOut size={15} />
           </button>
         </div>
-
-        <button
-          type="button"
-          onClick={logout}
-          className="w-full flex items-center gap-2.5 px-3 py-2 text-xs font-medium text-rose-600 dark:text-rose-400 hover:bg-rose-50 dark:hover:bg-rose-950/40 rounded-xl transition-colors"
-        >
-          <LogOut className="w-4 h-4" />
-          <span>Log out</span>
-        </button>
       </div>
     </aside>
   );

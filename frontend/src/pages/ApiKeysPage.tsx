@@ -94,7 +94,7 @@ export const ApiKeysPage: React.FC = () => {
       </div>
 
       {/* Main Table Card */}
-      <div className="rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
+      <div className="rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-sm overflow-hidden">
         {isLoading ? (
           <div className="p-6">
             <TableSkeleton rows={3} cols={4} />

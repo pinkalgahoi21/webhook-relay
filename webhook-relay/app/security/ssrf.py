@@ -12,11 +12,8 @@ Rules:
    - Multicast, reserved, unspecified (0.0.0.0, ::)
    - IPv4-mapped / 6to4 / Teredo / NAT64 IPv6 addresses that embed a private IPv4
 
-Trade-off / Known Limitation:
-Time-of-Check to Time-of-Use (TOCTOU) DNS rebinding is possible if an attacker's
-nameserver returns a public IP during registration and flips to 127.0.0.1 during delivery.
-We mitigate this by validating both on registration and immediately before sending.
-Full mitigation (socket IP pinning) is documented in DECISIONS.md.
+The worker also validates and pins resolved IPs at socket creation using
+app.security.transport, preventing a second DNS lookup from rebinding the request.
 """
 
 import ipaddress
@@ -76,7 +73,15 @@ def validate_url_ssrf(
     if not url or not isinstance(url, str):
         raise SSRFError("URL must be a non-empty string")
 
-    parsed = urlsplit(url)
+    try:
+        parsed = urlsplit(url)
+        hostname = parsed.hostname
+        # Accessing .port validates malformed and out-of-range ports.
+        parsed.port
+    except ValueError as exc:
+        raise SSRFError("URL contains an invalid host or port") from exc
+    if parsed.username is not None or parsed.password is not None:
+        raise SSRFError("URL must not contain credentials")
 
     # 1. Scheme check
     scheme = parsed.scheme.lower()
@@ -87,7 +92,6 @@ def validate_url_ssrf(
         raise SSRFError("Only HTTP or HTTPS endpoints are permitted")
 
     # 2. Hostname check
-    hostname = parsed.hostname
     if not hostname:
         raise SSRFError("URL must contain a valid host")
 

@@ -1,0 +1,62 @@
+name: Validate application
+on: [push, pull_request]
+jobs:
+  backend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: webhook-relay
+    env:
+      DATABASE_URL: postgresql+psycopg://relay:relay_test_password@localhost:5432/relay_test
+      TEST_DATABASE_URL: postgresql+psycopg://relay:relay_test_password@localhost:5432/relay_test
+      APP_ENV: test
+      ALLOW_LOCAL_RECEIVER: 'false'
+      JWT_SECRET: ci-test-jwt-secret-at-least-32-characters
+      FERNET_KEY: k4jX9jY7q8L9o1P2r3S4t5U6v7W8x9Y0z1A2b3C4d5E=
+    services:
+      postgres:
+        image: postgres:16-alpine
+        env:
+          POSTGRES_USER: relay
+          POSTGRES_PASSWORD: relay_test_password
+          POSTGRES_DB: relay_test
+        ports: ['5432:5432']
+        options: --health-cmd pg_isready --health-interval 5s --health-timeout 5s --health-retries 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+          cache: pip
+          cache-dependency-path: webhook-relay/requirements*.txt
+      - run: pip install -r requirements-dev.txt
+      - run: alembic upgrade head
+      - run: pytest -q
+  frontend:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npm test
+      - run: npm run build
+  containers:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t relay-api ./webhook-relay
+      - run: docker build -t relay-frontend ./frontend
+      - name: Validate production compose
+        env:
+          POSTGRES_PASSWORD: ci-test-password
+          JWT_SECRET: ci-test-jwt-secret-at-least-32-characters
+          FERNET_KEY: k4jX9jY7q8L9o1P2r3S4t5U6v7W8x9Y0z1A2b3C4d5E=
+          DOMAIN: relay.example.com
+        run: docker compose -f docker-compose.yml -f docker-compose.prod.yml config --quiet

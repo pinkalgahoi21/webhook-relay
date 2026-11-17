@@ -36,6 +36,6 @@ docker push "${FRONTEND_IMAGE}"
 echo -e "\n Images successfully built and published!"
 echo "Backend:  ${API_IMAGE}"
 echo "Frontend: ${FRONTEND_IMAGE}"
-echo "On your server, set API_IMAGE and FRONTEND_IMAGE in .env and run:"
+echo "On your server, set API_IMAGE and WORKER_IMAGE to ${API_IMAGE}, and FRONTEND_IMAGE to ${FRONTEND_IMAGE} in .env and run:"
 echo "docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d"
 

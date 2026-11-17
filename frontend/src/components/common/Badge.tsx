@@ -61,7 +61,7 @@ export const Badge: React.FC<BadgeProps> = ({
 
   return (
     <span
-      className={`inline-flex items-center gap-1.5 font-medium rounded-full border ${sizeStyles} ${variantStyles} ${className}`}
+      className={`inline-flex items-center gap-1.5 font-medium rounded-md border ${sizeStyles} ${variantStyles} ${className}`}
     >
       {/* Status indicator dot */}
       {status && (

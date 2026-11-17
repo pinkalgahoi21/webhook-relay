@@ -10,6 +10,7 @@ account creation is a one-time action.
 """
 
 import secrets
+import redis
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -30,8 +31,20 @@ from app.schemas.auth import (
 from app.security.jwt import create_access_token
 from app.security.passwords import hash_password, verify_password
 from app.services.email import send_otp_email
+from app.services.rate_limiter import check_rate_limit, RateLimitExceeded
 
 router = APIRouter(prefix="/auth", tags=["auth"])
+
+
+def _otp_rate_limit(r, email: str, action: str, limit: int) -> None:
+    try:
+        check_rate_limit(r, identifier=f"otp:{action}:{email}", limit=limit,
+                         window_seconds=600, fail_open=False)
+    except RateLimitExceeded:
+        raise HTTPException(429, "Too many verification requests. Please try again later.",
+                            headers={"Retry-After": "600"})
+    except redis.RedisError:
+        raise HTTPException(503, "Verification service unavailable. Please try again later.")
 
 
 @router.post(
@@ -55,17 +68,17 @@ def request_signup_otp(body: RequestOtpRequest, db: Session = Depends(get_db)) -
 
     otp = f"{secrets.randbelow(900000) + 100000}"
 
+    r = get_redis()
+    _otp_rate_limit(r, body.email, "send", 3)
     try:
-        r = get_redis()
         r.setex(f"otp:signup:{body.email}", 600, otp)
-    except Exception:
-        pass
+    except redis.RedisError:
+        raise HTTPException(503, "Verification service unavailable. Please try again later.")
 
     # Dispatch email (or fallback to console simulation if SMTP is unconfigured)
-    try:
-        send_otp_email(body.email, otp)
-    except Exception as exc:
-        print(f"[AUTH OTP] Email sending failed: {exc}", flush=True)
+    sent = send_otp_email(body.email, otp)
+    if not sent and settings.app_env.lower() not in ("development", "dev", "test"):
+        raise HTTPException(503, "Unable to send verification email. Please try again later.")
 
     dev_otp = otp if settings.app_env.lower() in ("development", "dev", "test") else None
     return RequestOtpResponse(
@@ -86,11 +99,12 @@ def verify_signup_otp(body: VerifyOtpSignupRequest, db: Session = Depends(get_db
     Verify the 6-digit OTP code and create the account.
     Existing accounts do not need this; they authenticate directly via POST /auth/login.
     """
+    r = get_redis()
+    _otp_rate_limit(r, body.email, "verify", 5)
     try:
-        r = get_redis()
         stored_otp = r.get(f"otp:signup:{body.email}")
-    except Exception:
-        stored_otp = None
+    except redis.RedisError:
+        raise HTTPException(503, "Verification service unavailable. Please try again later.")
 
     if not stored_otp:
         raise HTTPException(
@@ -98,7 +112,9 @@ def verify_signup_otp(body: VerifyOtpSignupRequest, db: Session = Depends(get_db
             detail="Verification code has expired or was not requested. Please request a new code.",
         )
 
-    if stored_otp != body.otp:
+    if isinstance(stored_otp, bytes):
+        stored_otp = stored_otp.decode()
+    if not secrets.compare_digest(stored_otp, body.otp):
         raise HTTPException(
             status_code=status.HTTP_400_BAD_REQUEST,
             detail="Invalid verification code. Please check and try again.",
@@ -143,6 +159,8 @@ def signup(body: SignupRequest, db: Session = Depends(get_db)) -> Account:
     - Returns 409 if the email is already registered (UNIQUE constraint).
     - Returns the account object (without the password hash).
     """
+    if settings.app_env.lower() not in ("development", "dev", "test"):
+        raise HTTPException(403, "Email verification required. Use /auth/request-otp and /auth/verify-otp.")
     account = Account(
         email=body.email,
         password_hash=hash_password(body.password),

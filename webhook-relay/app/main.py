@@ -18,6 +18,7 @@ from fastapi.responses import JSONResponse
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import check_db
+from app.config import settings
 from app.logging import get_logger, setup_logging
 from app.routers import api_keys as api_keys_router
 from app.routers import auth as auth_router
@@ -30,6 +31,7 @@ setup_logging(json_logs=True)
 logger = get_logger("webhook_relay.api")
 
 app = FastAPI(
+    root_path="/api" if settings.app_env.lower() in ("production", "prod") else "",
     title="Webhook Relay",
     description=(
         "A reliable webhook delivery service. "

@@ -14,6 +14,7 @@ from datetime import datetime, timezone
 
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from sqlalchemy.orm import Session
+from sqlalchemy import func
 
 from app.db import get_db
 from app.deps import get_current_account
@@ -25,6 +26,19 @@ from app.schemas.delivery import DeliveryAttemptResponse, DeliveryResponse
 router = APIRouter(prefix="/deliveries", tags=["deliveries"])
 
 
+@router.get("/summary", response_model=dict[str, int])
+def delivery_summary(
+    current_account: Account = Depends(get_current_account),
+    db: Session = Depends(get_db),
+) -> dict[str, int]:
+    counts = dict.fromkeys(("pending", "in_flight", "succeeded", "dead"), 0)
+    rows = (db.query(Delivery.status, func.count(Delivery.id))
+            .join(Delivery.event).filter(Event.account_id == current_account.id)
+            .group_by(Delivery.status).all())
+    counts.update(dict(rows))
+    return counts
+
+
 @router.get(
     "",
     response_model=list[DeliveryResponse],
@@ -34,6 +48,7 @@ def list_deliveries(
     status_filter: str | None = Query(default=None, alias="status", description="Filter by status: pending, in_flight, succeeded, dead"),
     limit: int = Query(default=50, ge=1, le=100),
     offset: int = Query(default=0, ge=0),
+    event_id: uuid.UUID | None = Query(default=None),
     current_account: Account = Depends(get_current_account),
     db: Session = Depends(get_db),
 ) -> list[Delivery]:
@@ -48,6 +63,8 @@ def list_deliveries(
 
     if status_filter:
         query = query.filter(Delivery.status == status_filter)
+    if event_id is not None:
+        query = query.filter(Delivery.event_id == event_id)
 
     return (
         query.order_by(Delivery.created_at.desc())
@@ -121,6 +138,8 @@ def replay_delivery(
             Delivery.id == id,
             Event.account_id == current_account.id,
         )
+        .with_for_update(of=Delivery)
+        .populate_existing()
         .first()
     )
 

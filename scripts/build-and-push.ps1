@@ -49,6 +49,6 @@ if ($LASTEXITCODE -ne 0) { throw "Pushing frontend image failed. Make sure you r
 Write-Host "`n Images successfully built and published!" -ForegroundColor Green
 Write-Host "Backend:  $apiImage" -ForegroundColor Cyan
 Write-Host "Frontend: $frontendImage" -ForegroundColor Cyan
-Write-Host "On your production server, set API_IMAGE and FRONTEND_IMAGE in .env and run:" -ForegroundColor Gray
+Write-Host "On your production server, set API_IMAGE and WORKER_IMAGE to $apiImage, and FRONTEND_IMAGE to $frontendImage in .env and run:" -ForegroundColor Gray
 Write-Host "docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d`n" -ForegroundColor Gray
 

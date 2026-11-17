@@ -298,7 +298,9 @@ export const api = {
   },
 
   deliveries: {
-    list: (params?: { status?: DeliveryStatus; limit?: number; offset?: number }) =>
+    summary: () => request<Record<DeliveryStatus, number>>('/deliveries/summary'),
+
+    list: (params?: { status?: DeliveryStatus; limit?: number; offset?: number; event_id?: string }) =>
       request<DeliveryItem[]>('/deliveries', { params }),
 
     getAttempts: (id: string) =>

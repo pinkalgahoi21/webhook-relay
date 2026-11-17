@@ -6,7 +6,7 @@ import { Button } from '../components/common/Button';
 import { Input } from '../components/common/Input';
 import { ApiClientError } from '../api/client';
 import {
-  Zap,
+  Webhook,
   Mail,
   Lock,
   AlertCircle,
@@ -135,7 +135,7 @@ export const SignupPage: React.FC = () => {
   };
 
   return (
-    <div className="min-h-screen flex items-center justify-center p-4 bg-slate-50 dark:bg-slate-950 transition-colors">
+    <div className="relay-auth min-h-screen flex items-center justify-center px-5 py-12 bg-white dark:bg-slate-950 transition-colors">
       <div className="absolute top-4 right-4">
         <button
           type="button"
@@ -147,12 +147,12 @@ export const SignupPage: React.FC = () => {
         </button>
       </div>
 
-      <div className="w-full max-w-md animate-in fade-in duration-150">
+      <div className="w-full max-w-[390px] animate-in fade-in duration-150">
         <div className="text-center mb-8">
-          <div className="inline-flex items-center justify-center w-12 h-12 rounded-2xl bg-indigo-600 text-white shadow-lg shadow-indigo-600/30 mb-3">
-            <Zap className="w-7 h-7 fill-current" />
+          <div className="inline-flex items-center justify-center w-10 h-10 rounded-lg bg-slate-900 text-white dark:bg-slate-100 dark:text-slate-950 shadow-none mb-3">
+            <Webhook className="w-6 h-6" />
           </div>
-          <h1 className="text-2xl font-bold tracking-tight text-slate-900 dark:text-slate-100">
+          <h1 className="text-[25px] font-semibold tracking-tight text-slate-900 dark:text-slate-100">
             {step === 'details' ? 'Create Tenant Account' : 'Verify Your Email'}
           </h1>
           <p className="mt-1 text-sm text-slate-500 dark:text-slate-400">
@@ -162,7 +162,7 @@ export const SignupPage: React.FC = () => {
           </p>
         </div>
 
-        <div className="p-8 rounded-2xl bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-xl shadow-slate-200/50 dark:shadow-none">
+        <div className="p-6 rounded-lg bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 shadow-none dark:shadow-none">
           {error && (
             <div className="mb-5 p-3 rounded-xl bg-rose-50 border border-rose-200 text-rose-900 dark:bg-rose-950/60 dark:border-rose-900 dark:text-rose-200 text-xs flex items-start gap-2.5">
               <AlertCircle className="w-4 h-4 text-rose-600 dark:text-rose-400 shrink-0 mt-0.5" />
@@ -268,7 +268,7 @@ export const SignupPage: React.FC = () => {
                     placeholder="123456"
                     value={otp}
                     onChange={(e) => setOtp(e.target.value.replace(/\D/g, '').slice(0, 6))}
-                    className="w-full text-center tracking-[0.4em] font-mono text-2xl font-bold py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
+                    className="w-full text-center tracking-[0.4em] font-mono text-[25px] font-semibold py-3 rounded-xl border border-slate-300 dark:border-slate-700 bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100 placeholder-slate-300 focus:outline-none focus:ring-2 focus:ring-indigo-500/30 focus:border-indigo-500"
                   />
                 </div>
               </div>

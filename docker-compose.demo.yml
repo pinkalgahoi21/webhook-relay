@@ -1,0 +1,8 @@
+# Local demo only. Run from the repository root:
+# docker compose -f docker-compose.yml -f docker-compose.demo.yml up -d --build
+# Do not combine with docker-compose.prod.yml.
+services:
+  worker:
+    environment:
+      RETRY_BASE_DELAY: '1'
+      RETRY_MAX_DELAY: '2'
