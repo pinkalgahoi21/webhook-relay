@@ -141,6 +141,8 @@ def test_fan_out_to_matching_endpoints(client: TestClient, setup_tenant, db_sess
     assert ep3["id"] not in destination_endpoint_ids
     assert ep4["id"] not in destination_endpoint_ids
 
+    assert len({d.id for d in deliveries}) == len(deliveries)
+    assert len({d.event_id for d in deliveries}) == 1
     for d in deliveries:
         assert d.status == "pending"
         assert d.attempt_count == 0

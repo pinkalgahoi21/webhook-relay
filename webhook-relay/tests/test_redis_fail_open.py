@@ -63,6 +63,7 @@ async def test_dispatch_delivery_succeeds_when_redis_unreachable(httpx_mock, mon
     httpx_mock.add_response(url=url, method="POST", status_code=200, text="OK")
 
     claimed = ClaimedDelivery(
+        claim_token=uuid.uuid4(),
         id=delivery_id,
         event_id=event_id,
         endpoint_id=endpoint_id,

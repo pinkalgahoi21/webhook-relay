@@ -4,6 +4,6 @@ import { afterEach, vi } from 'vitest';
 // Cleanup mocks after each test
 afterEach(() => {
   vi.clearAllMocks();
-  sessionStorage.clear();
+  if (typeof sessionStorage !== 'undefined') sessionStorage.clear();
 });
 

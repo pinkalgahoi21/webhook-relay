@@ -48,3 +48,13 @@ yarn-error.log*
 pnpm-debug.log*
 *.log
 
+# Generated benchmark outputs (historical raw evidence archived outside repo)
+benchmarks/results/*
+!benchmarks/results/.gitkeep
+
+# Local database exports and private keys
+*.dump
+*.p12
+*.key
+.env.production
+.env.staging

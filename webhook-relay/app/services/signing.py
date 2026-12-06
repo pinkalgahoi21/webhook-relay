@@ -1,5 +1,5 @@
 """
-HMAC-SHA256 webhook payload signing and verification.
+Legacy v1 compatibility helpers only. New receivers must use signature_v2.verify_v2.
 
 Signature format:
 - Header: `X-Webhook-Signature: t={timestamp},v1={signature}`

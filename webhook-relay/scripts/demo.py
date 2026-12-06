@@ -7,7 +7,7 @@ Demonstrates the complete lifecycle of Webhook Relay:
 3. API Key creation (whr_live_...)
 4. Webhook endpoint registration with Fernet secret encryption
 5. Ingestion of events (idempotency enforcement, fan-out)
-6. Outbound delivery to Mock Receiver with HMAC-SHA256 signature verification
+6. Outbound delivery to Mock Receiver with HMAC-SHA256 signature headers
 7. Simulating downstream failure/outage via Mock Receiver toggle
 8. Exponential retry backoff with Full Jitter
 9. Distributed Circuit Breaker trip (CLOSED -> OPEN) & zero-socket fast failure
@@ -244,10 +244,9 @@ def run_demo(api_url: str, receiver_url: str, endpoint_url: str | None = None, w
             sys.exit(1)
         ep_data = ep_resp.json()
         endpoint_id = ep_data["id"]
-        endpoint_secret = ep_data["secret"]
         log_success(f"Registered endpoint: {dest_url}")
         log_success(f"Endpoint ID: {endpoint_id}")
-        log_success(f"HMAC Signing Secret generated: {endpoint_secret[:12]}... (Encrypted at rest via Fernet)")
+        log_success("Endpoint signing secret generated and stored encrypted.")
 
         # ── Step 5: Happy-Path Event Ingestion & Delivery ─────────────────────
         log_step(5, "Event Ingestion & Guaranteed At-Least-Once Delivery")

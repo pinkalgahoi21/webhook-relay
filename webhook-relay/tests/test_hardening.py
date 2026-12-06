@@ -85,6 +85,7 @@ def public_dns(monkeypatch):
 
 def _claimed(url: str = "https://hook.example.com/w") -> ClaimedDelivery:
     return ClaimedDelivery(
+        claim_token=uuid.uuid4(),
         id=uuid.uuid4(), event_id=uuid.uuid4(), endpoint_id=uuid.uuid4(), url=url,
         secret_encrypted=encrypt_secret("whsec_test"), event_type="t.e",
         payload={"a": 1}, attempt_count=1,
@@ -119,7 +120,7 @@ async def test_slow_drip_response_hits_total_deadline(public_dns, monkeypatch):
             await asyncio.sleep(0.2)  # faster than any per-operation timeout
             yield b"x"
 
-    transport = httpx.MockTransport(lambda request: httpx.Response(200, content=drip()))
+    transport = httpx.MockTransport(lambda request: httpx.Response(503, content=drip()))
     t0 = time.perf_counter()
     async with httpx.AsyncClient(transport=transport) as client:
         result = await dispatch_single_delivery(client, _claimed())
@@ -141,7 +142,7 @@ def _make_delivery(db: Session, account_id: uuid.UUID, **fields) -> Delivery:
     ev = Event(account_id=account_id, type="t.e", payload={}, idempotency_key=f"k-{uuid.uuid4()}")
     db.add(ev)
     db.flush()
-    d = Delivery(event_id=ev.id, endpoint_id=ep.id, **fields)
+    d = Delivery(account_id=account_id, event_id=ev.id, endpoint_id=ep.id, **fields)
     db.add(d)
     db.commit()
     return d
@@ -149,6 +150,7 @@ def _make_delivery(db: Session, account_id: uuid.UUID, **fields) -> Delivery:
 
 def _result(delivery: Delivery, attempt_no: int, ok: bool) -> DeliveryResult:
     return DeliveryResult(
+        claim_token=delivery.claim_token,
         delivery_id=delivery.id, attempt_no=attempt_no,
         started_at=datetime.now(timezone.utc), duration_ms=5,
         response_status=200 if ok else 500, error=None if ok else "HTTP 500", is_success=ok,
@@ -159,7 +161,7 @@ def test_stale_worker_cannot_overwrite_reclaimed_delivery(db_session: Session, c
     acc = create_account("fencing@example.com")
     d = _make_delivery(
         db_session, uuid.UUID(acc["id"]),
-        status="in_flight", attempt_count=2,
+        status="in_flight", attempt_count=2, claim_token=uuid.uuid4(),
         lease_until=datetime.now(timezone.utc) + timedelta(seconds=60),
     )
 

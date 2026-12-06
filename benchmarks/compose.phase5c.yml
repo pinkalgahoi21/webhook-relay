@@ -1,0 +1,15 @@
+# Use the installed pure-Python repository pin for this Windows-hosted lab only.
+# Mounted read-only. Database, networks, endpoint key and historical image stay unchanged.
+x-pin: &pin
+  PYTHONPATH: /phase5-pin:/app:/bench
+services:
+  api:
+    environment: *pin
+    volumes:
+      - ../.venv/Lib/site-packages/anyio:/phase5-pin/anyio:ro
+      - ../.venv/Lib/site-packages/anyio-4.15.1.dist-info:/phase5-pin/anyio-4.15.1.dist-info:ro
+  worker:
+    environment: *pin
+    volumes:
+      - ../.venv/Lib/site-packages/anyio:/phase5-pin/anyio:ro
+      - ../.venv/Lib/site-packages/anyio-4.15.1.dist-info:/phase5-pin/anyio-4.15.1.dist-info:ro

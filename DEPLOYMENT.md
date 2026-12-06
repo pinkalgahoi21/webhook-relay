@@ -10,7 +10,7 @@ Provide a Linux container host, running Docker Engine, Compose 2.24.4 or newer, 
 
 The public entry point is Caddy on ports 80/443. It obtains/renews TLS certificates, routes `/api/*` to the API, and routes dashboard pages to the Nginx frontend. The API and worker share PostgreSQL and Redis on the internal Compose network. The worker can reach customer webhook destinations directly.
 
-The production override removes host database/cache/frontend ports, binds API port 8000 to loopback, and keeps worker metrics bound to loopback port 9100. The mock receiver is excluded unless its development-only profile is explicitly enabled; do not enable it for production.
+The production override removes host database/cache/frontend ports, binds API port 8000 to loopback, and keeps worker metrics bound to a distinct loopback port per replica. The mock receiver is excluded unless its development-only profile is explicitly enabled; do not enable it for production.
 
 Allow public DNS, certificate issuance, and destination HTTPS egress appropriate to the deployment. Protect SSH/host administration separately. Keep backups off the application host and test their restoration. Caddy's own certificate/configuration volumes must persist across container recreation.
 
@@ -117,7 +117,7 @@ curl -i https://YOUR_DOMAIN/api/metrics
 docker compose -f docker-compose.yml -f docker-compose.prod.yml logs --tail 100 api worker caddy
 ```
 
-Expect database health to be `ok` and both public metrics requests to return 403. Redis is reported separately: when it fails but PostgreSQL is healthy, the API deliberately still returns HTTP 200 with `redis: degraded`. Treat that as an operational issue even though ingestion can continue. Nginx `/health` is only a frontend-server probe.
+Expect database health to be `ok` and both public metrics requests to return 403 (`webhook-relay/Caddyfile` enforces `handle @metrics` ahead of `handle_path /api/*` and the frontend SPA fallback, while internal `api:8000/metrics` and `worker:9100/metrics` remain accessible locally/on the internal Docker network). Redis is reported separately: when it fails but PostgreSQL is healthy, the API deliberately still returns HTTP 200 with `redis: degraded`. Treat that as an operational issue even though ingestion can continue. Nginx `/health` is only a frontend-server probe.
 
 Then verify the user workflow:
 
@@ -132,7 +132,7 @@ Do not use the local mock receiver, development OTP shortcuts, or benchmark outa
 
 ## 6. Monitoring and tuning
 
-Collect API metrics locally at `http://127.0.0.1:8000/metrics` and worker dispatch metrics at `http://127.0.0.1:9100/metrics`, or use the internal Docker network. Configure your own protected monitoring path/SSH tunnel; do not expose those ports publicly just to make scraping convenient.
+Collect API metrics locally at `http://127.0.0.1:8000/metrics` and worker dispatch metrics at the loopback address from `docker compose port --index 1 worker 9100` followed by `/metrics`, or use the internal Docker network. Configure your own protected monitoring path/SSH tunnel; do not expose those ports publicly just to make scraping convenient.
 
 Monitor queue age/depth, `dead` deliveries, worker attempt progress, dependency failures, database disk/WAL growth, container restarts, SMTP errors, and TLS expiry/renewal. The worker's health check is a database connection check, not a guarantee that deliveries are progressing. API and worker counters are process-local and must be scraped separately.
 
@@ -169,7 +169,7 @@ gunzip -c relay-backup.sql.gz | \
 docker compose -f docker-compose.yml -f docker-compose.prod.yml start api worker
 ```
 
-Check command exit status before restarting writers. Restore the matching Fernet key/configuration, verify schema revision and row counts in a separate rehearsal first, and test a controlled delivery. Do not claim disaster recovery is validated merely because a dump file exists.
+Check command exit status before restarting writers. Restore the matching Fernet key/configuration, verify schema revision and row counts in a separate rehearsal first, and test a controlled delivery. Do not claim disaster recovery is validated merely because a dump file exists. See the standalone [Backup & Restoration Guide](docs/BACKUP_RESTORE.md) for custom-format (`-Fc`) snapshots, cross-tenant verification SQL, Redis state recovery semantics, and older-snapshot duplicate-delivery behavior.
 
 ## 8. Updates and rollback
 
@@ -188,3 +188,21 @@ Avoid `docker compose down -v` during upgrades. It deletes named data volumes. S
 - **New code is not visible:** rebuild/pull the intended frontend image and recreate its container; changing host files alone does not edit an already-built image.
 - **Queue does not move:** verify worker logs/activity, active endpoint status, `next_attempt_at`, leases, Redis breaker state, and outbound DNS/TLS/network reachability.
 - **Data appears empty:** confirm the Compose project name and mounted PostgreSQL volume before changing anything. Do not delete volumes to troubleshoot.
+
+For ongoing production operations, observability queries, and incident runbooks, see [Operations & Observability Runbook](docs/OPERATIONS_RUNBOOK.md).
+
+## Upgrading workers to fenced claims
+
+For Alembic revision `f11d90a85b73`, drain and stop **all old worker processes** before running the migration and starting updated API and worker instances. The nullable UUID column preserves existing rows. A pre-upgrade in-flight delivery becomes claimable at lease expiry and receives a token on its next claim. Old binaries can still write outcomes using the obsolete attempt-number check, so mixed worker versions cannot provide the fencing guarantee. For rollback, stop updated workers before changing the schema or resuming the old version. A rollback to the old worker restores the replay defect.
+
+## Upgrading to enforced delivery integrity constraints (`b7e4c19a2d80`)
+
+Alembic revision `b7e4c19a2d80` adds `deliveries.account_id` (backfilled from `events.account_id`), composite tenant foreign keys to `events` and `endpoints`, unique `(event_id, endpoint_id)`, and status/attempt/lease `CHECK` constraints. Before modifying the schema, the migration runs read-only pre-flight checks and aborts with a clear count report—without deleting or mutating rows—if duplicate delivery pairs, cross-tenant pairs, invalid statuses, negative counters, or inconsistent claim/lease states exist. Because adding `NOT NULL` and table constraints acquires `ACCESS EXCLUSIVE` locks, stop workers before running `alembic upgrade head`. Existing legacy pre-`f11d90a85b73` `in_flight` rows with `claim_token IS NULL` and non-null `lease_until` remain valid until lease reclaim.
+
+## Request admission and login quotas
+
+Rebuild API, worker and Nginx images and reload the Caddyfile for Phase 3. No new migration is required. Set `FORWARDED_ALLOW_IPS` to the exact IP addresses of immediate trusted proxies, or explicitly leave it empty for direct clients. Set it in the server environment when starting Uvicorn outside Compose. Login requires Redis and returns 503 on a limiter outage. Tune auth concurrency per API process against available Argon2 memory.
+
+## Webhook signature protocol rollout
+
+Rebuild and roll the worker and dashboard for v2. Rebuild the mock image if using its optional verified mode. Inventory receivers and follow the [v1-to-v2 cutover sequence](docs/SIGNATURE_PROTOCOL.md#migration-and-secrets) before enabling strict v2 receivers. A v2-only receiver rejects old workers. No database migration or new endpoint secret is needed for Phase 4.

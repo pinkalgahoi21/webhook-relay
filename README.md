@@ -1,101 +1,146 @@
-# Webhook Relay
+# Webhook Relay (HookRelay)
 
-Webhook Relay is a multi-tenant webhook delivery service with a React management dashboard. Applications submit an event once; the service stores it in PostgreSQL, creates a delivery for each subscribed endpoint, and sends signed HTTP requests in the background. The dashboard shows endpoints, event payloads, delivery attempts, failures, and replay controls.
+A multi-tenant webhook delivery platform built with **FastAPI**, **PostgreSQL 16**, **Redis 7**, **AsyncIO workers**, and a **React 18 + TypeScript** operational dashboard.
 
-The stack uses Python 3.12, FastAPI, SQLAlchemy, PostgreSQL 16, Redis 7, React 18, TypeScript, Vite, Tailwind CSS, Nginx, and an optional Caddy HTTPS proxy.
+Applications submit an event once (`POST /events`) with a tenant-scoped `Idempotency-Key`. The service durably commits the event and all matching endpoint delivery records in one PostgreSQL transaction before returning HTTP `202`, then dispatches signed (`HMAC-SHA256` v2) webhook requests asynchronously with backoff retries, per-endpoint circuit breakers, SSRF protections, and manual dead-letter replay.
 
-## Start here
+---
 
-- [Complete project guide](docs/PROJECT_GUIDE.md): purpose, architecture, database, request flows, delivery engine, security, configuration, limitations, and troubleshooting.
-- [File-by-file reference](docs/FILE_REFERENCE.md): the responsibility of every maintained project file.
-- [Development and testing](docs/DEVELOPMENT.md): local Python/Node setup, Docker commands, tests, migrations, and maintenance.
-- [API integration guide](docs/API.md): authentication, endpoint registration, event ingestion, status codes, and signature verification.
-- [Production deployment](DEPLOYMENT.md): domain, secrets, SMTP, HTTPS, image publishing, backups, and upgrades.
-- [Architecture decisions](webhook-relay/docs/DECISIONS.md): why the implementation uses these approaches.
-- [Demo and benchmark guide](webhook-relay/docs/LOAD_TESTS.md): safe reproduction and interpretation of measurements.
+## Architecture
 
-## Run locally with Docker
-
-Run all Compose commands from this repository's root. Docker Engine/Desktop must be running. Compose 2.24.4 or newer is required for the production override syntax.
-
-For a new checkout, copy `.env.example` to `.env` and review it. Keep an existing `.env`; it may contain the key required to decrypt existing endpoint secrets.
-
-```bash
-docker compose up -d --build --wait
+```mermaid
+flowchart TD
+    Producer[Producer Application] -->|POST /events + X-API-Key + Idempotency-Key| Edge[Edge Proxy / Nginx / Caddy]
+    Operator[Operator Browser] -->|React SPA + JWT| Edge
+    Edge --> API[FastAPI Ingestion & Management API]
+    API -->|Single ACID Commit: Event + Fan-Out Deliveries| PG[(PostgreSQL 16)]
+    API -->|Rate Limits, Login Quotas, Signup OTP| Redis[(Redis 7)]
+    API <-->|Verification Email| SMTP[SMTP Provider]
+    Worker[AsyncIO Delivery Workers] -->|FOR UPDATE SKIP LOCKED + claim_token + lease_until| PG
+    Worker -->|Shared Circuit Breakers| Redis
+    Worker -->|Connect-Time IP Pinned HTTPS + HMAC v2| Subscriber[Subscriber Endpoints]
 ```
 
-The base Compose file has development defaults. To explicitly simulate email and allow the local mock receiver:
+**Why PostgreSQL instead of Kafka/RabbitMQ/Celery?** Saving the event and its matching delivery rows in a single PostgreSQL ACID transaction avoids database-to-broker dual-write inconsistency without operating an extra message broker. Workers coordinate via PostgreSQL row locks (`FOR UPDATE SKIP LOCKED`), expiring leases, and UUID claim fencing tokens (`deliveries.claim_token`). The accepted trade-off is that queue writes and scans share PostgreSQL capacity with tenant management reads.
+
+---
+
+## Implemented Features
+
+- **Atomic Event Ingestion & Fan-Out:** Single ACID transaction creates the event and one `pending` delivery per subscribed `active` endpoint (`event_types == []` subscribes to all events).
+- **Producer Idempotency:** Tenant-scoped `UNIQUE(account_id, idempotency_key)` constraint returns HTTP `200` on matching retries and HTTP `409` on type or payload conflicts using type-aware JSON equality (`true` != `1`, `1` == `1.0` per RFC 8259/JSONB, object key order independent, array order significant).
+- **PostgreSQL Relational Integrity (`b7e4c19a2d80`):** Enforces `UNIQUE(event_id, endpoint_id)` delivery pairs, composite foreign keys tying `deliveries.account_id` to both `events` and `endpoints`, valid state `CHECK` constraints, non-negative attempt counters, and valid claim/lease states.
+- **Fenced Queue Claims & Workers:** Concurrent workers claim due deliveries using `FOR UPDATE SKIP LOCKED`, assign fresh per-claim UUIDs (`claim_token`), enforce deadlines via killable AnyIO subprocesses (`worker_io.py`), and reject stale post-replay or post-lease outcomes.
+- **Retries, Circuit Breakers & Replay:** Full-jitter exponential backoff (`retry_max_attempts=5`), Redis Lua per-endpoint circuit breakers, terminal `dead` state, timestamp-ordered attempt history, and tenant-scoped `POST /deliveries/{id}/replay`.
+- **HMAC-SHA256 v2 Signatures:** Authenticates version (`whr.v2`), Unix timestamp (`300 s` freshness window), delivery UUID (`X-Webhook-Id`), event UUID (`X-Webhook-Event-Id`), routing type (`X-Webhook-Event`), and exact raw body bytes (`docs/SIGNATURE_PROTOCOL.md`).
+- **SSRF & Transport Hardening:** Rejects non-HTTPS (in production), unsafe schemes, credentials, loopback/private/link-local/NAT64 ranges at registration and dispatch, plus socket connection-time IP pinning preserving TLS SNI.
+- **Request Admission & Auth Bounds:** `AdmissionMiddleware` enforces raw body size (`512 KiB` general / `16 KiB` auth), upload deadlines (`408`), nonblocking concurrency slots (`503`), Redis fixed-window login quotas, and Argon2 concurrency slots. Response error previews are capped at `4 KiB`.
+- **Operational Dashboard:** React + Vite + Tailwind UI supporting OTP signup, JWT session management, API key lifecycle, endpoint CRUD, live polled delivery queues, attempt timelines, interactive event tester, and one-time secret reveals.
+
+---
+
+## Technology Stack
+
+- **Backend & Worker:** Python 3.12, FastAPI `0.162.0`, Uvicorn `0.54.0`, SQLAlchemy `2.1.6`, Alembic `1.20.1`, HTTPX `0.28.1`, AnyIO `4.15.1`, Argon2id, Cryptography (Fernet), PyJWT, Prometheus client, structlog
+- **Data Stores:** PostgreSQL 16 (durable queue + state), Redis 7 (rate limits, circuit breakers, OTP)
+- **Frontend:** React 18, TypeScript, Vite, Tailwind CSS, TanStack Query, React Router v6, Vitest, Playwright
+- **Edge & Packaging:** Docker multi-stage images (non-root Python runtime, Alpine Nginx SPA, Caddy 2 TLS reverse proxy), GitHub Actions CI
+
+---
+
+## Quickstart (Local Docker Stack)
+
+Run Compose commands from the repository root (`Compose >= 2.24.4` required for overrides):
 
 ```bash
+# 1. Start the 6-service local stack (Postgres, Redis, API, Worker, Mock Receiver, Frontend)
+docker compose up -d --build --wait
+
+# Or explicitly simulate OTP emails in server logs with local mock-receiver allowed:
 docker compose -f docker-compose.yml -f docker-compose.local.yml up -d --build --wait
 ```
 
-Open [the dashboard](http://localhost:3000). Create an account using the signup screen. With SMTP absent in development, the verification screen displays a development code. This bypass is disabled in production.
+- **Dashboard:** [http://localhost:3000](http://localhost:3000)
+- **Proxied API & Swagger Docs:** `http://localhost:3000/api` · `http://localhost:3000/docs`
+- **Direct API & Health:** `http://localhost:8000` · `http://localhost:8000/health`
+- **Mock Receiver:** `http://localhost:8080/received` (`http://mock-receiver:8080/webhook` inside Compose)
 
-Useful local addresses:
-
-- Dashboard: `http://localhost:3000`
-- Browser-facing API: `http://localhost:3000/api`
-- API reference through Nginx: `http://localhost:3000/docs`
-- Direct API / health: `http://localhost:8000` / `http://localhost:8000/health`
-- Mock receiver health and received requests: `http://localhost:8080/health` and `/received`
-- Worker metrics on host loopback: `http://127.0.0.1:9100/metrics`
-
-The local stack contains six services: `postgres`, `redis`, `api`, `worker`, `mock-receiver`, and `frontend`. PostgreSQL and Redis use named Docker volumes; stopping containers does not delete those volumes.
+### Example Event Publication
 
 ```bash
-docker compose ps
-docker compose logs --tail 100 api worker
-docker compose stop
+curl -i -X POST http://localhost:8000/events \
+  -H "Content-Type: application/json" \
+  -H "X-API-Key: whr_live_your_key_here" \
+  -H "Idempotency-Key: order-1042-created" \
+  -d '{"type":"order.created","payload":{"order_id":"ord_1042","amount_cents":4900}}'
 ```
 
-If you started a custom project with `-p NAME`, use the same project name and the same override files for later commands. See [development](docs/DEVELOPMENT.md#compose-projects-and-the-existing-local-preview).
+- **New key:** `HTTP 202 Accepted` (event & matching deliveries durably committed)
+- **Identical repeat:** `HTTP 200 OK` (returns existing event UUID)
+- **Different type or payload on reused key:** `HTTP 409 Conflict`
+- **Rate limit exceeded:** `HTTP 429 Too Many Requests` (`Retry-After` header)
 
-## Typical workflow
+---
 
-1. Sign up and log in to the dashboard.
-2. Add a destination and choose event subscriptions. An empty subscription list receives all event types.
-3. Save the endpoint signing secret shown at creation.
-4. Create an ingestion API key and save its one-time raw value.
-5. Send an event using that API key and a unique `Idempotency-Key` header.
-6. Inspect deliveries and attempt history. Replay a delivery if its retry budget is exhausted.
+## Delivery Lifecycle
 
-For a Docker-only demonstration destination, use `http://mock-receiver:8080/webhook` with `ALLOW_LOCAL_RECEIVER=true`. It is resolved by containers, not by your browser. Production destinations must use HTTPS and resolve to permitted public addresses.
+1. `POST /events` persists the `events` row and one `pending` row per subscribed `active` endpoint in PostgreSQL.
+2. Workers claim batches via `FOR UPDATE SKIP LOCKED`, move status to `in_flight`, increment `attempt_count`, set `claim_token` and `lease_until`, and commit *before* HTTP I/O.
+3. Outside any DB transaction, the worker runs deadline-guarded dispatch in an isolated subprocess: breaker check -> SSRF/DNS validation -> secret decryption -> v2 HMAC signing -> HTTPX POST.
+4. On `2xx`, a fenced outcome write transitions the row to `succeeded`. On failure, the row retries with full-jitter backoff up to `retry_max_attempts` (`5`), then moves to `dead` for manual operator inspection and replay.
 
-## Reliability and security
+---
 
-- Event and delivery rows are committed together before a new event receives HTTP 202.
-- A PostgreSQL uniqueness constraint enforces idempotency per tenant, including concurrent requests.
-- Workers claim due rows with `FOR UPDATE SKIP LOCKED`, use leases for recovery, and send outside the claim transaction.
-- Failed deliveries retry with full-jitter exponential backoff, then remain available as `dead` deliveries for inspection and replay.
-- Redis coordinates rate limits and circuit breakers; ingestion and delivery continue when Redis is unavailable, while OTP verification fails closed.
-- Endpoint secrets are encrypted with Fernet; passwords use Argon2id; API keys are stored as SHA-256 hashes.
-- Outbound requests use HMAC-SHA256 signatures, URL/IP validation, and connection-time IP pinning.
+## Measured Benchmarks (Isolated Local Fixtures)
 
-Delivery is at-least-once, with a bounded automatic retry policy. It is not exactly-once, globally ordered, or a promise that a permanently failing receiver will eventually accept a request. Receivers should deduplicate by `X-Webhook-Id` and acknowledge only after accepting the event durably.
+Measurements below were collected in isolated local Docker fixtures with `3` subscribed endpoints per event (`40 ms` simulated latency, local HTTP mock subscriber) and **do not** represent public internet or multi-hour production SLAs. See [PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md) and [FAILURE_RECOVERY.md](docs/FAILURE_RECOVERY.md) for methodology, AnyIO runtime conditions, and raw constraints.
 
-## Deploy publicly
+| Worker Replicas | Median Deliveries/s | Speedup | Scaling Efficiency | Median e2e p50 / p95 / p99 (s) |
+|---:|---:|---:|---:|---|
+| 1 | 22.73 | 1.00× | 100.0% | 4.95 / 9.19 / 9.62 |
+| 2 | 41.68 | 1.83× | 91.7% | 2.49 / 4.46 / 4.65 |
+| 4 | 67.19 | 2.96× | 73.9% | 1.26 / 2.23 / 2.36 |
+| 8 | 108.47 | 4.77× | 59.6% | 0.61 / 0.95 / 1.00 |
 
-Follow [DEPLOYMENT.md](DEPLOYMENT.md). Production requires independent strong secrets, a public domain, working SMTP, and `ALLOW_LOCAL_RECEIVER=false`.
+- **Sustained Two-Worker Load Profile:** Reconciled `4,380` measured (`+40` warm-up) deliveries across low (`8/s`), moderate (`20/s`), near-capacity (`36/s`), `12 s` overload (`60` expected/s), and recovery (`8/s`) stages; overload queue drained back to zero in `5.454 s`.
+- **Distributed Failure & Backup Drills:** Verified zero duplicate committed business effects across worker kills, expired leases, replay ABA races, Redis/PostgreSQL restarts, lost acknowledgments, and older-snapshot DB rollback when paired with the reference transactional receiver (`examples/verified_receiver.py`).
+
+---
+
+## Testing & Verification
+
+Run locally (see [DEVELOPMENT.md](docs/DEVELOPMENT.md) for isolated test DB setup):
 
 ```bash
-docker compose -f docker-compose.yml -f docker-compose.prod.yml up -d --build --wait
+# Backend full suite (271 tests in webhook-relay/ with PostgreSQL 16 + Redis 7)
+pytest -q
+
+# Frontend checks (from frontend/)
+npm run lint
+npm test
+npm run build
 ```
 
-Production dashboard pages use `/events`, `/endpoints`, `/deliveries`, and `/api-keys`. API clients use `/api/events`, `/api/endpoints`, and the corresponding `/api` paths. Public metrics are blocked by the proxies. Development-only overrides must not be combined with production.
+Production deployment instructions, TLS setup, secrets management, and backup/operations guides live in [DEPLOYMENT.md](DEPLOYMENT.md), [BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md), and [OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md).
 
-## Repository layout
+---
 
-```text
-.github/workflows/ci.yml     CI for backend, frontend, and Docker
-.env.example                Shared configuration template
-README.md                   Entry point and quickstart
-DEPLOYMENT.md               Production operations
-docker-compose*.yml         Root stack and focused overrides
-docs/                       System, API, development, and file guides
-frontend/                   React dashboard, browser tests, Nginx image
-scripts/                    Docker image build/publish helpers
-webhook-relay/              API, worker, schema migrations, Python tests/tools
-```
+## Explicit Limitations & Roadmap
 
-Generated caches, local environment files, compiled assets, benchmark reports, and installed dependencies are ignored by Git. They are not part of the application source.
+- **At-Least-Once Delivery (Not Exactly-Once HTTP):** Crashes, lost acknowledgments, or restoring an older database snapshot can re-transmit the same `X-Webhook-Id`. Subscribers must enforce transactional idempotency on verified delivery IDs.
+- **No Global Tenant Fair Scheduling:** Global due-time polling allows a high-volume noisy tenant to delay quiet tenants sharing workers.
+- **Uniform Failure Retries & No Automatic Pruning:** All non-2xx statuses consume the same retry budget (no `Retry-After` or permanent-4xx split); `attempts_retention_days=30` has no background pruning worker yet.
+- **Pending Major-Version Dependency Upgrades & Partial Observability:** `frontend/package-lock.json` remains on `react-router-dom@6.30.6` (`ws` updated cleanly to `8.23.1`), carrying unresolved advisories that require a v7 major upgrade; `delivery_queue_depth` still counts pending rows on disabled endpoints, worker health checks only verify PostgreSQL connectivity, and scaled worker replicas do not ship automated Prometheus service discovery or alerting.
+- **Key Rotation Boundary:** `whsec_...` signing-secret replacement requires provisioning a new endpoint rather than dual-key in-place rotation.
+- **External Engineering Archive:** Full audit history, historical raw benchmark JSON/XML artifacts, and phase remediation logs are maintained in a separate sibling engineering archive outside this repository.
+
+## Documentation Map
+
+- [PROJECT_GUIDE.md](docs/PROJECT_GUIDE.md) — Architecture, schema, sequence/state diagrams, and configuration
+- [API.md](docs/API.md) — HTTP endpoints, payloads, error codes, and client guidance
+- [SIGNATURE_PROTOCOL.md](docs/SIGNATURE_PROTOCOL.md) — Wire format, Python/Node verifiers, and v1 migration
+- [PERFORMANCE_ANALYSIS.md](docs/PERFORMANCE_ANALYSIS.md) · [FAILURE_RECOVERY.md](docs/FAILURE_RECOVERY.md) — Scaling, resource profiles, and failure experiments
+- [BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) · [OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md) — Disaster recovery & SRE runbooks
+- [DEVELOPMENT.md](docs/DEVELOPMENT.md) · [FILE_REFERENCE.md](docs/FILE_REFERENCE.md) · [DEPLOYMENT.md](DEPLOYMENT.md)
+
+For historical workload inputs and fixture requirements, see the [benchmark guide](benchmarks/README.md).

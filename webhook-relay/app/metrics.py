@@ -60,3 +60,8 @@ DELIVERY_QUEUE_DEPTH = Gauge(
     "delivery_queue_depth",
     "Current count of pending deliveries awaiting worker dispatch",
 )
+
+WORKER_LAST_CYCLE = Gauge(
+    "worker_last_completed_cycle_timestamp_seconds",
+    "Unix time when this worker last returned from a claim and processing cycle, including an empty poll",
+)

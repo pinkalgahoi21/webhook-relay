@@ -98,6 +98,11 @@ Responses:
 
 Type must be one to 255 printable ASCII characters without spaces. Payload must be a JSON object. Idempotency key is trimmed and must be one to 255 characters. Idempotency is per account, not per endpoint or API key, and has no automatic time-based expiry.
 
+Payload comparison on reused idempotency keys is recursive and JSON-type-aware:
+- JSON booleans (`true`/`false`) are strictly distinct from numbers (`1`/`0`), so replaying `{"flag": 1}` against `{"flag": true}` returns `409 Conflict`.
+- Numbers follow RFC 8259 and PostgreSQL JSONB numeric equality (`1` equals `1.0`, `0` equals `0.0`), while strings and numbers (`"1"` vs `1`) conflict (`409`).
+- Object key order is ignored; array element order is significant; a missing key differs from an explicit `null` value.
+
 The fixed-window limit defaults to 100 requests per 60 seconds per ingestion key. A boundary burst is possible by design. Redis outage allows ingestion through rather than losing accepted work; rate-limit enforcement is then degraded.
 
 ## Inspect events and deliveries
@@ -124,46 +129,18 @@ An audit attempt contains start time, attempt number, duration, optional respons
 
 ## Verify an incoming webhook
 
-The destination receives the **payload JSON itself**, with the type in `X-Webhook-Event` and the delivery UUID in `X-Webhook-Id`.
-
-For a signature header `t=1700000000,v1=<digest>`, the signed bytes are:
-
-```text
-UTF8(timestamp + "." + exact_raw_request_body)
-```
-
-Use the endpoint's creation-time `whsec_...` value as the HMAC-SHA256 key. Verify the unmodified raw body before parsing it; parsing and reserializing JSON can change the byte sequence. Check timestamp age/future skew and compare digests in constant time.
-
-Minimal Python verification, independent of the relay's own helper:
-
-```python
-import hashlib
-import hmac
-import time
-
-
-def verify_webhook(secret: str, raw_body: bytes, header: str, tolerance: int = 300) -> bool:
-    try:
-        parts = dict(item.split('=', 1) for item in header.split(',') if '=' in item)
-        timestamp = int(parts['t'])
-        supplied = parts['v1']
-        if abs(int(time.time()) - timestamp) > tolerance:
-            return False
-        signed = str(timestamp).encode('ascii') + b'.' + raw_body
-        expected = hmac.new(secret.encode('utf-8'), signed, hashlib.sha256).hexdigest()
-        return hmac.compare_digest(expected.encode('ascii'), supplied.encode('ascii'))
-    except (KeyError, ValueError, UnicodeError):
-        return False
-```
-
-Store processed `X-Webhook-Id` values with a uniqueness constraint before applying business effects. Return a 2xx response only after accepting the event durably. A fresh timestamp is generated on a new send, while the delivery UUID remains stable. Timestamp verification mitigates stale replay but does not replace deduplication of legitimate retry requests.
+The worker serializes the stored event payload as compact JSON. V2 authenticates the exact bytes of that serialization, the stable delivery ID, original event ID, event type and timestamp. Require exactly one of each signed header, verify before parsing JSON, and deduplicate the verified ID in the same transaction as the business effect. See the [complete wire specification, test vectors, Python and Node examples, and v1 migration instructions](SIGNATURE_PROTOCOL.md).
 
 ## Health, metrics, and errors
 
 `GET /health` is public. Database failure returns 503 with sanitized details. Redis failure can return HTTP 200 with `redis: degraded` while the database remains healthy; monitor that field separately.
 
-Direct internal `GET /metrics` exposes Prometheus metrics. Nginx denies `/api/metrics`, and production Caddy denies both root/proxied metrics paths. Worker dispatch metrics are exposed by the worker process, normally on loopback port 9100. Do not scrape API counters expecting them to include a separate worker's in-memory registry.
+Direct internal `GET /metrics` exposes Prometheus metrics. Nginx denies `/api/metrics`, and production Caddy denies both root/proxied metrics paths. Worker dispatch metrics are exposed by the worker process, on container port 9100 with a dynamically assigned host loopback port. Do not scrape API counters expecting them to include a separate worker's in-memory registry.
 
 FastAPI errors usually use a `detail` field. Validation errors can contain a list with field locations/messages. Clients should handle non-2xx responses and transport failures explicitly, reuse the same idempotency key when retrying an uncertain ingestion result, and avoid retrying a 409 with unchanged conflicting data.
 
 There is no websocket/subscription API; dashboard updates use polling. See [the project guide](PROJECT_GUIDE.md#10-current-limits-and-honest-guarantees) for the full reliability boundary.
+
+### Request admission
+
+Send identity-encoded JSON. By default the raw envelope may be up to 512 KiB, or 16 KiB on auth routes. The existing event-payload limit is separate. Invalid framing, upload timeout, excessive size and unsupported encoding return 400, 408, 413 and 415 respectively. Login may return 429 for repeated attempts or 503 when admission is full or Redis is unavailable. Honor Retry-After.

@@ -17,7 +17,7 @@ Indexes:
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Index, Integer, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, ForeignKeyConstraint, Index, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -32,6 +32,12 @@ class Delivery(Base):
         primary_key=True,
         default=uuid.uuid4,
         server_default=func.gen_random_uuid(),
+    )
+    account_id: Mapped[uuid.UUID] = mapped_column(
+        UUID(as_uuid=True),
+        ForeignKey("accounts.id", ondelete="CASCADE"),
+        nullable=False,
+        index=True,
     )
     event_id: Mapped[uuid.UUID] = mapped_column(
         UUID(as_uuid=True),
@@ -58,6 +64,8 @@ class Delivery(Base):
         default=0,
         server_default="0",
     )
+    # Internal owner of the current lease. NULL for unclaimed and pre-migration rows.
+    claim_token: Mapped[uuid.UUID | None] = mapped_column(UUID(as_uuid=True), nullable=True)
     next_attempt_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         server_default=func.now(),
@@ -87,11 +95,31 @@ class Delivery(Base):
         nullable=False,
     )
 
-    event = relationship("Event", back_populates="deliveries")
-    endpoint = relationship("Endpoint")
+    event = relationship("Event", back_populates="deliveries", foreign_keys=[event_id])
+    endpoint = relationship("Endpoint", foreign_keys=[endpoint_id])
     attempts = relationship("DeliveryAttempt", back_populates="delivery", cascade="all, delete-orphan")
 
     __table_args__ = (
+        UniqueConstraint("event_id", "endpoint_id", name="uq_deliveries_event_endpoint"),
+        ForeignKeyConstraint(
+            ["event_id", "account_id"],
+            ["events.id", "events.account_id"],
+            ondelete="CASCADE",
+            name="fk_deliveries_event_account",
+        ),
+        ForeignKeyConstraint(
+            ["endpoint_id", "account_id"],
+            ["endpoints.id", "endpoints.account_id"],
+            ondelete="CASCADE",
+            name="fk_deliveries_endpoint_account",
+        ),
+        CheckConstraint("status IN ('pending', 'in_flight', 'succeeded', 'dead')", name="ck_deliveries_status_valid"),
+        CheckConstraint("attempt_count >= 0", name="ck_deliveries_attempt_count_nonneg"),
+        CheckConstraint(
+            "(status = 'in_flight' AND lease_until IS NOT NULL) OR "
+            "(status <> 'in_flight' AND claim_token IS NULL AND lease_until IS NULL)",
+            name="ck_deliveries_claim_lease_state",
+        ),
         Index("ix_deliveries_claim_pending", "status", "next_attempt_at"),
         Index("ix_deliveries_claim_lease", "status", "lease_until"),
     )
@@ -140,6 +168,12 @@ class DeliveryAttempt(Base):
     delivery = relationship("Delivery", back_populates="attempts")
 
     __table_args__ = (
+        CheckConstraint("attempt_no >= 1", name="ck_delivery_attempts_attempt_no_pos"),
+        CheckConstraint("duration_ms IS NULL OR duration_ms >= 0", name="ck_delivery_attempts_duration_nonneg"),
+        CheckConstraint(
+            "response_status IS NULL OR (response_status >= 100 AND response_status <= 599)",
+            name="ck_delivery_attempts_response_status_valid",
+        ),
         Index("ix_delivery_attempts_delivery_no", "delivery_id", "attempt_no"),
     )
 

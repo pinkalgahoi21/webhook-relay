@@ -72,11 +72,11 @@ An endpoint secret is encrypted because the worker must recover its plaintext to
 
 ### Deliveries
 
-`deliveries` joins an event to a destination endpoint. It stores status, attempt count, next scheduled attempt, optional lease expiry, last error, and creation/update timestamps. Composite indexes support queries by pending status/due time and by in-flight status/lease expiry. These are the actual maintained model/migration indexes; older notes describing a hypothetical partial index should not be treated as the deployed schema.
+`deliveries` joins an event to a destination endpoint within the same tenant (`account_id`). It stores status (`pending`, `in_flight`, `succeeded`, `dead`), non-negative attempt count, nullable `claim_token`, next scheduled attempt, optional lease expiry, last error, and creation/update timestamps. Revision `b7e4c19a2d80` enforces `UNIQUE(event_id, endpoint_id)`, composite foreign keys `(event_id, account_id)` and `(endpoint_id, account_id)` preventing cross-tenant pairing, status/counter checks, and `(status, claim_token, lease_until)` state consistency at the PostgreSQL layer (while preserving legacy nullable `claim_token` on pre-`f11d90a85b73` `in_flight` rows). Composite indexes support queries by pending status/due time and by in-flight status/lease expiry.
 
 ### Delivery attempts
 
-`delivery_attempts` stores the delivery UUID, attempt number, start timestamp, duration in milliseconds, optional HTTP status, and error preview. The successful response body is not stored as an application event. Audit rows remain when a delivery is replayed, so attempt numbers can repeat after replay; history is sorted by start time and attempt number.
+`delivery_attempts` stores the delivery UUID, positive attempt number (`>= 1`), start timestamp, non-negative duration in milliseconds, optional bounded HTTP status (`100`–`599`), and error preview. The successful response body is not stored as an application event. Audit rows remain when a delivery is replayed, so attempt numbers can repeat after replay; history is sorted by start time and attempt number.
 
 Foreign-key cascades remove dependent deliveries/audits when their parent data is deleted. Deleting an endpoint is therefore a destructive operation, not an alternative to temporarily disabling it.
 
@@ -135,7 +135,7 @@ The router validates a nonempty trimmed idempotency key of at most 255 character
 
 The service finds the account's active endpoints and matches their subscriptions. It writes the new event and every matching delivery in one transaction. A request matching no endpoints still creates an event successfully, with no delivery rows. Registering a new endpoint later does not retroactively fan out existing events.
 
-For a duplicate key, the existing event is returned only when type and payload are equal; a different type or payload receives 409. Concurrent duplicate inserts are resolved using the unique constraint: the losing transaction rolls back, loads the winning row, and applies the same equality rule. Idempotency records have no automatic expiry in the current implementation.
+For a duplicate key, the existing event is returned only when type and payload are equal under type-aware recursive JSON equality (`json_values_equal`: JSON `true`/`false` are strictly distinct from `1`/`0`, RFC 8259 / PostgreSQL JSONB numeric equivalence makes `1 == 1.0`, object key order is ignored, array element order is significant, and missing keys differ from explicit `null`); a different type or payload receives 409. Concurrent duplicate inserts are resolved using the unique constraint: the losing transaction rolls back, loads the winning row, and applies the same equality rule. Idempotency records have no automatic expiry in the current implementation.
 
 HTTP 202 means durable acceptance of work, not that a receiver has already received it. Network delivery happens later in another process.
 
@@ -143,15 +143,27 @@ HTTP 202 means durable acceptance of work, not that a receiver has already recei
 
 ### Claiming work
 
-The worker selects due `pending` deliveries and expired `in_flight` deliveries, restricted to active endpoints. It uses `FOR UPDATE SKIP LOCKED` so another worker can skip rows already being claimed. Rows are ordered by due time. Each claim changes status to `in_flight`, increments `attempt_count`, and sets `lease_until`.
+The worker selects due `pending` deliveries and expired `in_flight` deliveries, restricted to active endpoints. It uses `FOR UPDATE SKIP LOCKED` so another worker can skip rows already being claimed. Rows are ordered by due time. Each claim changes status to `in_flight`, increments `attempt_count`, assigns a fresh internal claim UUID, and sets `lease_until`.
+
+```mermaid
+stateDiagram-v2
+  [*] --> pending: Event + deliveries committed
+  pending --> in_flight: Worker claim (SKIP LOCKED + new claim_token)
+  in_flight --> in_flight: Lease expired and reclaimed (new claim_token)
+  in_flight --> pending: Failed with retries left (jittered backoff)
+  in_flight --> pending: Open circuit breaker deferral (budget reverted)
+  in_flight --> succeeded: HTTP 2xx recorded with live token
+  in_flight --> dead: Final retry exhausted
+  dead --> pending: Manual replay (attempt_count=0, token cleared)
+```
 
 Related event/endpoint data is copied into `ClaimedDelivery` objects. The claim transaction commits before outgoing HTTP requests start. The worker does not retain those row locks while waiting for a receiver.
 
-The main loop computes a lease long enough for a batch's concurrency waves: at least the base lease and approximately `ceil(batch_size / concurrency) * timeout + 30` seconds. With default values, that is 80 seconds. A process crash leaves claimed rows recoverable after their leases expire.
+The main loop computes a lease long enough for a batch's concurrency waves: at least the base lease and a rounded-up `ceil(batch_size / concurrency) * (delivery_timeout + persist_timeout) + 30` seconds. With defaults this is 105 seconds. The local monotonic lease budget starts before the database clock sample, so claim and queue waits consume it. A process crash leaves claimed rows recoverable after their leases expire.
 
 ### Dispatch
 
-A shared `httpx.AsyncClient` and an asyncio semaphore bound outgoing concurrency (ten by default). For each claim, the worker:
+An asyncio semaphore limits concurrent attempts (ten by default). Each dispatch uses a scoped HTTP client in a reusable, cancellable child process. For each claim, the worker:
 
 1. Checks the endpoint's distributed Redis circuit breaker.
 2. Revalidates the destination URL and DNS/IP policy.
@@ -163,24 +175,66 @@ A shared `httpx.AsyncClient` and an asyncio semaphore bound outgoing concurrency
 
 The worker uses a custom transport that resolves and validates addresses at socket creation, then connects to an approved numeric IP while HTTP Core retains the original hostname for TLS verification/SNI. Environment proxy settings are disabled for this client. Redirect following is not enabled.
 
-A total HTTP deadline supplements HTTPX's per-operation timeout to bound slow-drip responses. A streamed response preview is capped at the smaller of the configured response-byte limit and 4096 bytes. The database stores only a short error preview for non-2xx responses, not an unrestricted receiver response.
+A dispatch deadline covers preflight, Redis, DNS, HTTP, response decoding and client cleanup. The supervisor reserves a separate persistence budget, and stops stuck child operations. A streamed response preview is capped at the smaller of the configured response-byte limit and 4096 bytes. The database stores only a short error preview for non-2xx responses, not an unrestricted receiver response.
 
 ### Signatures and metadata
 
-Outgoing headers include:
-
-- `X-Webhook-Id`: delivery UUID, stable across automatic retries and manual replay of that delivery.
-- `X-Webhook-Event`: event type.
-- `X-Webhook-Signature`: `t=<epoch-seconds>,v1=<hex-HMAC-SHA256>`.
-- `Content-Type: application/json` and the service User-Agent.
-
-The HMAC input is the timestamp, a period, and the exact raw JSON body. The body is **the payload**, not an envelope containing the event UUID/type. A receiver should verify the signature before parsing or reserializing JSON, enforce timestamp tolerance, and deduplicate using the delivery UUID. See [receiver verification](API.md#verify-an-incoming-webhook).
+The worker sends the payload JSON with authenticated delivery and event UUIDs and event type. It signs a version-prefixed sequence of ASCII metadata lines followed by the same bytes passed to HTTPX. A receiver verifies freshness and HMAC before using those fields, then records the delivery ID atomically with its business effect. See the [v2 protocol and migration guide](SIGNATURE_PROTOCOL.md).
 
 ### Recording outcomes and recovering crashes
 
-The result writer locks the delivery row and compares its current in-flight status and attempt number with the result. If a later claim has advanced the attempt number, a stale result can be audited without overwriting that newer claim's state. These checks do not eliminate duplicate network sends; at-least-once receivers must still deduplicate.
+```mermaid
+sequenceDiagram
+  participant W as Worker supervisor
+  participant C as AnyIO subprocess
+  participant PG as PostgreSQL
+  participant R as Subscriber
+  W->>C: Claim up to batch_size (5s persist budget)
+  C->>PG: SELECT FOR UPDATE SKIP LOCKED + claim_token + lease_until
+  PG-->>C: Claimed rows
+  C-->>W: ClaimedDelivery list
+  W->>C: Dispatch (deadline = min(dispatch_timeout, lease - 5s))
+  C->>R: Connect-time DNS/IP check + TLS + HMAC v2 POST
+  R-->>C: HTTP status / timeout / transport error
+  C-->>W: DeliveryResult (4 KiB max error preview)
+  W->>C: Persist outcome (remaining lease budget)
+  C->>PG: Lock row, verify token + attempt_count + now() < lease_until
+  PG-->>W: Updated status + attempt audit row
+```
 
-A success changes the row to `succeeded`. A failed attempt with retry budget remaining returns it to `pending`, with a scheduled next attempt. An exhausted delivery becomes `dead`. Sibling tasks are collected independently so one failed database result write does not close the shared HTTP client under every other task. Unrecorded work is recovered by its lease.
+The result writer locks the row and accepts an outcome only for the matching claim UUID and attempt number while the lease is live according to PostgreSQL. A valid outcome clears the token. Replay also clears it. A stale HTTP result may add history, but cannot change the current delivery state. These checks do not eliminate duplicate network sends; at-least-once receivers must still deduplicate.
+
+```mermaid
+sequenceDiagram
+  participant W1 as Original Worker (slow)
+  participant PG as PostgreSQL
+  participant Op as Operator Replay
+  participant W2 as New Worker
+  W1->>PG: Claim attempt=1, token=T1
+  Note over W1: Delayed past lease / exhaustion
+  Op->>PG: Replay dead delivery (attempt=0, token=NULL)
+  W2->>PG: Claim attempt=1, token=T2
+  W1->>PG: Persist late HTTP result with token=T1
+  Note over PG: Lock checks claim_token (T1 != T2)
+  PG-->>W1: Stale state rejected (audit row appended)
+  W2->>PG: Persist outcome with token=T2 (accepted)
+```
+
+```mermaid
+sequenceDiagram
+  participant W as Delivery Worker
+  participant S as Subscriber Endpoint
+  participant DB as Subscriber DB Inbox
+  W->>S: POST /webhook (X-Webhook-Id=D1, v2 HMAC)
+  S->>DB: BEGIN -> INSERT inbox(D1) + APPLY effect -> COMMIT
+  Note over W,S: Response lost or worker dies before 204 ACK
+  W->>S: Retry POST /webhook (same X-Webhook-Id=D1)
+  S->>DB: INSERT inbox(D1) ON CONFLICT DO NOTHING
+  Note over DB: 0 rows inserted -> skip effect
+  S-->>W: Return 204 No Content (no duplicate effect)
+```
+
+A success changes the row to `succeeded`. A failed attempt with retry budget remaining returns it to `pending`, with a scheduled next attempt. An exhausted delivery becomes `dead`. Sibling tasks are collected independently so an unavailable result write does not cancel other deliveries. Unrecorded work is recovered by its lease.
 
 ### Retry policy
 
@@ -290,7 +344,24 @@ The frontend `/health` checks Nginx, not dependencies. Worker health in Compose 
 
 The API exports `events_ingested_total` and a database-derived `delivery_queue_depth` at `/metrics`. Worker HTTP counters/histograms are maintained in the worker process and exposed on its separate metrics listener. An API registry does not include counters held only in another process. Event-type labels are bounded to the first 100 types plus an overflow label to limit memory/cardinality growth.
 
-Caddy blocks public `/metrics` and `/api/metrics`; Nginx blocks its `/api/metrics` proxy path. Production host-loopback API/worker ports allow local collection. The project does not include a Prometheus/Grafana deployment or alert rules.
+Nginx blocks its `/api/metrics` proxy path with HTTP `403`, and `webhook-relay/Caddyfile` wraps `@metrics` (`/metrics`, `/metrics/*`, `/api/metrics`, `/api/metrics/*`) inside a mutually exclusive `handle @metrics` block ahead of `handle_path /api/*` and the SPA fallback so public metrics requests always receive `403`. Internal container requests to `http://api:8000/metrics` and production host-loopback worker `:9100/metrics` ports remain accessible for collection. The project does not include a Prometheus/Grafana deployment or alert rules.
+
+### Backup restoration and duplicate delivery
+
+```mermaid
+sequenceDiagram
+  participant Live as Original Relay DB
+  participant Snap as Backup Dump
+  participant Rec as External Receiver
+  participant Clone as Restored DB
+  Live->>Snap: pg_dump while delivery D1 is pending
+  Live->>Rec: Live worker delivers D1 (effect applied=1)
+  Snap->>Clone: pg_restore rolls DB back to D1=pending
+  Clone->>Rec: Resumed worker sends D1 again
+  Rec->>Rec: Unique inbox on X-Webhook-Id deduplicates (effect applied=0)
+```
+
+Restoring a PostgreSQL snapshot rewinds the relay's own knowledge of deliveries completed after the backup timestamp, so subscribers must keep transactional idempotency keys across the RPO window. See [Backup & Restoration Guide](BACKUP_RESTORE.md).
 
 ### Logging
 
@@ -322,3 +393,7 @@ For a first code walkthrough, read `app/main.py`, one router such as `app/router
 For the UI, read `src/main.tsx`, `src/App.tsx`, `AuthContext`, `api/client.ts`, `AppLayout`, and `OverviewPage`. Then follow a page's query or mutation into its corresponding API router.
 
 Use [FILE_REFERENCE.md](FILE_REFERENCE.md) to identify each remaining file and [DEVELOPMENT.md](DEVELOPMENT.md) to reproduce the checks rather than relying on historical notes.
+
+## Resource limits at the API and subscriber boundaries
+
+Before FastAPI parses a write request, the admission middleware checks framing and encoding, nonblockingly reserves capacity, and counts the incoming bytes against the route limit. Login is rate-limited by trusted client IP and normalized email. A separate per-process guard surrounds Argon2 itself. The worker accepts 2xx from headers, skips encoded diagnostic bodies, and reads at most 4 KiB into the raw error preview.

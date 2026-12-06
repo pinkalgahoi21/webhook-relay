@@ -43,7 +43,7 @@ from typing import Any
 
 import httpx
 import redis
-from sqlalchemy import and_, or_, select
+from sqlalchemy import and_, func, or_, select
 from sqlalchemy.orm import Session, selectinload
 
 from app.config import settings
@@ -53,7 +53,7 @@ from app.models.endpoint import Endpoint
 from app.security.encryption import decrypt_secret
 from app.security.ssrf import SSRFError, validate_url_ssrf
 from app.services.circuit_breaker import allow_request, record_failure, record_success
-from app.services.signing import compute_signature
+from app.services.signature_v2 import signed_headers
 
 logger = logging.getLogger("webhook_relay.delivery")
 
@@ -71,12 +71,15 @@ class ClaimedDelivery:
     event_type: str
     payload: dict[str, Any]
     attempt_count: int
+    claim_token: uuid.UUID
+    lease_deadline: float | None = None  # local monotonic time, never persisted
 
 
 @dataclass
 class DeliveryResult:
     delivery_id: uuid.UUID
     attempt_no: int
+    claim_token: uuid.UUID
     started_at: datetime
     duration_ms: int
     response_status: int | None
@@ -101,7 +104,9 @@ def claim_deliveries(
     Increments attempt_count and sets lease_until.
     Commits immediately to release locks before network I/O.
     """
-    now = now or datetime.now(timezone.utc)
+    sampled_at = time.monotonic()
+    db_now = db.scalar(select(func.clock_timestamp()))
+    now = now or db_now
     lease_until = now + timedelta(seconds=lease_seconds)
 
     stmt = (
@@ -113,13 +118,14 @@ def claim_deliveries(
         .where(
             or_(
                 and_(Delivery.status == "pending", Delivery.next_attempt_at <= now),
-                and_(Delivery.status == "in_flight", Delivery.lease_until < now),
+                and_(Delivery.status == "in_flight", Delivery.lease_until <= now),
             ),
             # A disabled endpoint must stop receiving traffic, including already-queued
             # retries. Rows stay pending and resume if the endpoint is re-enabled.
             Delivery.endpoint.has(Endpoint.status == "active"),
         )
         .order_by(Delivery.next_attempt_at)
+        .execution_options(populate_existing=True)
         .with_for_update(skip_locked=True)
         .limit(batch_size)
     )
@@ -131,6 +137,7 @@ def claim_deliveries(
     claimed: list[ClaimedDelivery] = []
     for d in rows:
         d.status = "in_flight"
+        d.claim_token = uuid.uuid4()
         d.attempt_count += 1
         d.lease_until = lease_until
         d.updated_at = now
@@ -145,6 +152,8 @@ def claim_deliveries(
                 event_type=d.event.type,
                 payload=d.event.payload,
                 attempt_count=d.attempt_count,
+                claim_token=d.claim_token,
+                lease_deadline=sampled_at + (lease_until - db_now).total_seconds(),
             )
         )
 
@@ -157,28 +166,65 @@ async def _post_with_caps(
     url: str,
     content: bytes,
     headers: dict[str, str],
+    deadline: float | None = None,
 ) -> tuple[int, str]:
     """
     POST and read at most a few KB of the response body.
 
-    Streaming means a hostile receiver cannot make us buffer gigabytes (or a gzip bomb):
-    we stop reading and close the connection once the cap is reached.
+    Success needs only headers. Error previews read raw identity bytes up to the cap.
     """
     limit = min(settings.worker_max_response_bytes, _MAX_READ_BYTES)
+    async def guard_transmission(event, info):
+        # HTTP Core emits this after DNS/TCP/TLS and before writing request headers.
+        if event.endswith(".send_request_headers.started") and deadline is not None:
+            check_send_budget(deadline)
+
     async with client.stream(
         "POST",
         url,
         content=content,
-        headers=headers,
+        headers={**headers, "Accept-Encoding": "identity"},
+        extensions={"trace": guard_transmission},
         timeout=settings.worker_delivery_timeout,
     ) as response:
+        status = response.status_code
+        if 200 <= status < 300:
+            return status, ""
+        if response.headers.get("content-encoding", "identity").strip().lower() != "identity":
+            return status, "[encoded response preview omitted]"
+        if response.is_stream_consumed:
+            # In-memory transports can return a Response constructed with content=.
+            # Real streaming responses take the raw path below.
+            return status, response.content[:limit].decode("utf-8", errors="replace")
         buf = bytearray()
-        async with contextlib.aclosing(response.aiter_bytes()) as chunks:
-            async for chunk in chunks:
-                buf.extend(chunk)
-                if len(buf) >= limit:
-                    break
-        return response.status_code, bytes(buf[:limit]).decode("utf-8", errors="replace")
+        try:
+            async with contextlib.aclosing(response.aiter_raw()) as chunks:
+                async for chunk in chunks:
+                    buf.extend(memoryview(chunk)[:limit - len(buf)])
+                    if len(buf) == limit:
+                        break
+        except httpx.HTTPError:
+            pass  # Keep the known failure status if the optional preview breaks.
+        return status, buf.decode("utf-8", errors="replace")
+
+
+def observe_result(result: DeliveryResult) -> None:
+    DELIVERY_DURATION_SECONDS.observe(result.duration_ms / 1000)
+    if result.is_circuit_open:
+        label = "circuit_open"
+    elif result.is_success:
+        label = "success"
+    elif (result.error or "").startswith("SSRF blocked"):
+        label = "ssrf_blocked"
+    else:
+        label = "failure"
+    DELIVERIES_DISPATCHED_TOTAL.labels(status=label).inc()
+
+
+def check_send_budget(deadline: float) -> None:
+    minimum = min(0.25, settings.worker_delivery_timeout / 10)
+    if deadline - time.monotonic() < minimum:
+        raise TimeoutError("Insufficient remaining time for HTTP transmission")
 
 
 async def dispatch_single_delivery(
@@ -186,6 +232,7 @@ async def dispatch_single_delivery(
     delivery: ClaimedDelivery,
     allow_http_for_dev: bool = False,
     redis_client: redis.Redis | None = None,
+    deadline: float | None = None,
 ) -> DeliveryResult:
     """
     Dispatch a single webhook via HTTP POST.
@@ -204,6 +251,8 @@ async def dispatch_single_delivery(
         redis_client:     Redis client for circuit breaker. If None, breaker is skipped
                           (useful for tests that don't need Redis).
     """
+    deadline = min(deadline if deadline is not None else float("inf"),
+                   time.monotonic() + settings.worker_delivery_timeout)
     started_at = datetime.now(timezone.utc)
     t0 = time.perf_counter()
 
@@ -214,27 +263,20 @@ async def dispatch_single_delivery(
         is_circuit_open: bool = False,
     ) -> DeliveryResult:
         duration_ms = int((time.perf_counter() - t0) * 1000)
-        DELIVERY_DURATION_SECONDS.observe(duration_ms / 1000.0)
-
-        if is_circuit_open:
-            DELIVERIES_DISPATCHED_TOTAL.labels(status="circuit_open").inc()
-        elif is_success:
-            DELIVERIES_DISPATCHED_TOTAL.labels(status="success").inc()
-        elif error_msg and error_msg.startswith("SSRF blocked"):
-            DELIVERIES_DISPATCHED_TOTAL.labels(status="ssrf_blocked").inc()
-        else:
-            DELIVERIES_DISPATCHED_TOTAL.labels(status="failure").inc()
-
-        return DeliveryResult(
+        result = DeliveryResult(
             delivery_id=delivery.id,
+            claim_token=delivery.claim_token,
             attempt_no=delivery.attempt_count,
             started_at=started_at,
             duration_ms=duration_ms,
             response_status=response_status,
-            error=error_msg,
+            error=error_msg[:512] if error_msg else None,
             is_success=is_success,
             is_circuit_open=is_circuit_open,
         )
+
+        observe_result(result)
+        return result
 
     # 0. Circuit breaker guard (only if Redis client is provided)
     if redis_client is not None:
@@ -251,12 +293,13 @@ async def dispatch_single_delivery(
     # 1. SSRF check immediately before send
     # DNS resolution is a blocking call, so run it in a thread to keep the event loop free.
     try:
-        await asyncio.to_thread(
-            validate_url_ssrf,
-            delivery.url,
-            allow_http_for_dev=allow_http_for_dev,
-            allow_local_receiver=settings.allow_local_receiver,
-        )
+        async with asyncio.timeout(deadline - time.monotonic()):
+            await asyncio.to_thread(
+                validate_url_ssrf, delivery.url, allow_http_for_dev=allow_http_for_dev,
+                allow_local_receiver=settings.allow_local_receiver,
+            )
+    except TimeoutError:
+        return _make_result(None, "Timeout during destination validation", False)
     except SSRFError as exc:
         return _make_result(None, f"SSRF blocked: {exc}", False)
 
@@ -266,16 +309,15 @@ async def dispatch_single_delivery(
     except Exception as exc:
         return _make_result(None, f"Decryption error: {exc}", False)
 
-    body_str = json.dumps(delivery.payload, separators=(",", ":"))
-    sig_header, _ = compute_signature(plain_secret, body_str)
-
-    headers = {
-        "Content-Type": "application/json",
-        "X-Webhook-Id": str(delivery.id),
-        "X-Webhook-Event": _header_safe(delivery.event_type),
-        "X-Webhook-Signature": sig_header,
-        "User-Agent": "Webhook-Relay/1.0",
-    }
+    body = json.dumps(delivery.payload, separators=(",", ":")).encode("utf-8")
+    try:
+        headers = signed_headers(
+            plain_secret, body, str(delivery.id), str(delivery.event_id), delivery.event_type,
+            legacy_until=settings.webhook_v1_until,
+        )
+    except ValueError:
+        return _make_result(None, "Invalid webhook signing metadata", False)
+    headers.update({"Content-Type": "application/json", "User-Agent": "Webhook-Relay/1.0"})
 
     # 3. HTTP dispatch
     response_status: int | None = None
@@ -285,9 +327,10 @@ async def dispatch_single_delivery(
     try:
         # httpx timeouts are per-operation, so a receiver that drips one byte at a time
         # could hold the connection forever. wait_for enforces a TOTAL deadline.
+        check_send_budget(deadline)
         response_status, preview = await asyncio.wait_for(
-            _post_with_caps(client, delivery.url, body_str.encode("utf-8"), headers),
-            timeout=settings.worker_delivery_timeout,
+            _post_with_caps(client, delivery.url, body, headers, deadline),
+            timeout=deadline - time.monotonic(),
         )
         if 200 <= response_status < 300:
             is_success = True
@@ -308,11 +351,6 @@ async def dispatch_single_delivery(
             record_failure(redis_client, delivery.endpoint_id)
 
     return _make_result(response_status, error_msg, is_success)
-
-
-def _header_safe(value: str) -> str:
-    """Printable ASCII only: httpx raises on other characters, failing the whole delivery."""
-    return "".join(c if " " <= c <= "~" else "?" for c in value)
 
 
 def _attempt_row(result: DeliveryResult) -> DeliveryAttempt:
@@ -337,14 +375,20 @@ def record_delivery_attempt(
     avoid burning retry attempts on downstream outages, and no HTTP attempt
     is recorded in delivery_attempts.
     """
-    # Lock the row, then verify this worker still owns the attempt (fencing). If the lease
-    # expired and another worker reclaimed the delivery, attempt_count has moved on and this
-    # result is stale: audit it, but never overwrite the new owner's state.
+    # Lock first, then read database wall time: waiting for the lock can outlive a lease.
+    # Retry numbers repeat after replay and cannot identify a claim.
     delivery = db.get(Delivery, result.delivery_id, with_for_update=True, populate_existing=True)
     if delivery is None:
         return
 
-    if delivery.status != "in_flight" or delivery.attempt_count != result.attempt_no:
+    if (
+        delivery.status != "in_flight"
+        or delivery.claim_token is None
+        or delivery.claim_token != result.claim_token
+        or delivery.attempt_count != result.attempt_no
+        or delivery.lease_until is None
+        or delivery.lease_until <= db.scalar(select(func.clock_timestamp()))
+    ):
         logger.warning(
             "Stale result for delivery %s (attempt %s, row at attempt %s, status %s); state not updated.",
             result.delivery_id, result.attempt_no, delivery.attempt_count, delivery.status,
@@ -354,6 +398,7 @@ def record_delivery_attempt(
         db.commit()
         return
 
+    delivery.claim_token = None
     if result.is_circuit_open:
         # Revert the attempt_count increment performed at claim time
         delivery.attempt_count = max(0, delivery.attempt_count - 1)

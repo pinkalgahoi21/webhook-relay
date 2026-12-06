@@ -6,10 +6,13 @@ to the .env file.  Every secret lives here; nothing is hard-coded elsewhere.
 """
 
 from typing import ClassVar
+from ipaddress import ip_address
 
 from cryptography.fernet import Fernet
-from pydantic import model_validator
+from pydantic import Field, field_validator, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+from app.services.signature_v2 import V1_SUNSET
 
 
 class Settings(BaseSettings):
@@ -31,13 +34,26 @@ class Settings(BaseSettings):
     # Generate with: python -c "from cryptography.fernet import Fernet; print(Fernet.generate_key().decode())"
     fernet_key: str = "change-me-in-production-generate-a-real-key"
 
-    # ── Worker ────────────────────────────────────────────────────────────
+    # Absolute migration sunset: 2027-02-01 00:00 UTC. Zero sends only v2.
+    webhook_v1_until: int = Field(default=0, ge=0, le=V1_SUNSET)
+    forwarded_allow_ips: str = ""
+    request_body_bytes: int = Field(default=512 * 1024, gt=0)
+    auth_body_bytes: int = Field(default=16 * 1024, gt=0)
+    request_body_timeout: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    request_concurrency: int = Field(default=64, gt=0)
+    auth_concurrency: int = Field(default=2, gt=0)
+    login_ip_limit: int = Field(default=30, gt=0)
+    login_account_limit: int = Field(default=10, gt=0)
+    login_window_seconds: int = Field(default=60, gt=0)
+
+    # Worker settings
     worker_poll_interval: float = 2.0       # seconds between DB polls
-    worker_batch_size: int = 50             # deliveries claimed per poll
-    worker_concurrency: int = 10            # max concurrent HTTP sends
+    worker_batch_size: int = Field(default=50, gt=0)             # deliveries claimed per poll
+    worker_concurrency: int = Field(default=10, gt=0)            # max concurrent HTTP sends
     worker_lease_seconds: int = 60          # how long a claim is held
-    worker_delivery_timeout: float = 10.0  # httpx timeout per attempt
-    worker_max_response_bytes: int = 1024 * 1024  # 1 MB response cap
+    worker_delivery_timeout: float = Field(default=10.0, gt=0, allow_inf_nan=False)
+    worker_persist_timeout: float = Field(default=5.0, gt=0, allow_inf_nan=False)
+    worker_max_response_bytes: int = Field(default=4096, gt=0)  # hard ceiling also applies in the reader
     worker_metrics_port: int = 9100         # worker's own Prometheus endpoint; 0 disables it
 
     # ── Retry ─────────────────────────────────────────────────────────────
@@ -82,6 +98,14 @@ class Settings(BaseSettings):
         "ZmDfcTF7_60GrrY167zsiPd67pEvs0aGOv2oasOM1Pg=",
         "k4jX9jY7q8L9o1P2r3S4t5U6v7W8x9Y0z1A2b3C4d5E=",
     }
+
+    @field_validator("forwarded_allow_ips")
+    @classmethod
+    def validate_trusted_peers(cls, value: str) -> str:
+        if value:
+            for peer in value.split(","):
+                ip_address(peer.strip())  # Exact proxy addresses only; no wildcard or subnet.
+        return value
 
     @model_validator(mode="after")
     def validate_production_safety(self) -> "Settings":

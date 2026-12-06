@@ -9,3 +9,11 @@ __pycache__
 tests
 docs
 scripts
+
+# Local database exports and private keys
+*.dump
+*.p12
+*.key
+.env.production.local
+.env.production
+.env.staging

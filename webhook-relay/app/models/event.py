@@ -55,10 +55,16 @@ class Event(Base):
     )
 
     account = relationship("Account", back_populates="events")
-    deliveries = relationship("Delivery", back_populates="event", cascade="all, delete-orphan")
+    deliveries = relationship(
+        "Delivery",
+        back_populates="event",
+        cascade="all, delete-orphan",
+        foreign_keys="[Delivery.event_id]",
+    )
 
     __table_args__ = (
         UniqueConstraint("account_id", "idempotency_key", name="uq_events_account_idempotency_key"),
+        UniqueConstraint("id", "account_id", name="uq_events_id_account"),
     )
 
     def __repr__(self) -> str:

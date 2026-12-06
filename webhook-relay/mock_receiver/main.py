@@ -11,11 +11,14 @@ Simulates customer webhook receiver servers with full failure injection:
 
 import asyncio
 import json
+import os
 import random
 from typing import Any
 
 from fastapi import FastAPI, Header, Request, Response
 from pydantic import BaseModel, Field
+
+from app.services.signature_v2 import verify_v2
 
 app = FastAPI(
     title="Webhook Mock Receiver",
@@ -53,6 +56,9 @@ async def receive_webhook(
 ) -> Response:
     """Receive and record a webhook payload with simulated network conditions."""
     raw_body = await request.body()
+    secret = os.getenv("MOCK_WEBHOOK_SECRET")
+    if secret and verify_v2(secret, raw_body, request.scope["headers"]) is None:
+        return Response(status_code=401)
     try:
         json_body = json.loads(raw_body)
     except Exception:

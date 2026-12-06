@@ -230,24 +230,28 @@ class BenchmarkRunner:
         for q_size in queue_sizes:
             # Seed pending deliveries
             with SessionLocal() as db:
-                evt = Event(
-                    account_id=self.account_id,
-                    type="benchmark.event",
-                    payload={"queue": q_size},
-                    idempotency_key=f"claim-evt-{q_size}-{uuid.uuid4().hex[:6]}",
-                )
-                db.add(evt)
+                events = [
+                    Event(
+                        account_id=self.account_id,
+                        type="benchmark.event",
+                        payload={"queue": q_size, "seq": i},
+                        idempotency_key=f"claim-evt-{q_size}-{i}-{uuid.uuid4().hex[:6]}",
+                    )
+                    for i in range(q_size)
+                ]
+                db.add_all(events)
                 db.flush()
 
                 deliveries = [
                     Delivery(
+                        account_id=self.account_id,
                         event_id=evt.id,
                         endpoint_id=self.endpoint_id,
                         status="pending",
                         attempt_count=0,
                         next_attempt_at=datetime.now(timezone.utc),
                     )
-                    for _ in range(q_size)
+                    for evt in events
                 ]
                 db.add_all(deliveries)
                 db.commit()

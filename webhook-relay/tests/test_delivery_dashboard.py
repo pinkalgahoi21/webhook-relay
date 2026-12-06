@@ -9,12 +9,21 @@ from app.security.encryption import encrypt_secret
 def test_summary_counts_beyond_page_limit_and_filters_by_tenant(client, create_account, db_session):
     owner = create_account("summary-owner@example.com")
     other = create_account("summary-other@example.com")
-    endpoint = Endpoint(account_id=uuid.UUID(owner["id"]), url="https://example.com/hook",
-                        secret_encrypted=encrypt_secret("whsec_test"), event_types=[], status="active")
-    event = Event(account_id=uuid.UUID(owner["id"]), type="test.event", payload={}, idempotency_key="summary")
-    db_session.add_all([endpoint, event])
+    owner_id = uuid.UUID(owner["id"])
+    endpoints = [
+        Endpoint(
+            account_id=owner_id,
+            url=f"https://example.com/hook/{idx}",
+            secret_encrypted=encrypt_secret("whsec_test"),
+            event_types=[],
+            status="active",
+        )
+        for idx in range(105)
+    ]
+    event = Event(account_id=owner_id, type="test.event", payload={}, idempotency_key="summary")
+    db_session.add_all([*endpoints, event])
     db_session.flush()
-    db_session.add_all([Delivery(event_id=event.id, endpoint_id=endpoint.id, status="succeeded") for _ in range(105)])
+    db_session.add_all([Delivery(account_id=owner_id, event_id=event.id, endpoint_id=ep.id, status="succeeded") for ep in endpoints])
     db_session.commit()
     summary = client.get("/deliveries/summary", headers=owner["headers"])
     assert summary.status_code == 200

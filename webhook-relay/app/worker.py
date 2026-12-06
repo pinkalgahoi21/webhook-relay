@@ -16,28 +16,43 @@ import asyncio
 import logging
 import signal
 import math
-from datetime import datetime
-
-import httpx
+import time
+from datetime import datetime, timezone
 
 from app.config import settings
-from app.db import SessionLocal
-from app.redis_client import get_redis
-from app.security.transport import WebhookTransport
-from app.services.delivery import (
-    ClaimedDelivery,
-    claim_deliveries,
-    dispatch_single_delivery,
-    record_delivery_attempt,
-)
+from app import worker_io
+from app.metrics import WORKER_LAST_CYCLE
+from app.services.delivery import ClaimedDelivery, DeliveryResult, observe_result
 from app.services.retry import compute_breaker_deferral, compute_next_attempt_time, should_retry
 
 logger = logging.getLogger("webhook_relay.worker")
 
 
-def _record_outcome(result, next_attempt_at: datetime | None) -> None:
-    with SessionLocal() as db:
-        record_delivery_attempt(db, result, next_attempt_at=next_attempt_at)
+async def _process_one(item, allow_http, use_breaker):
+    if item.lease_deadline is None:
+        raise ValueError("Cannot dispatch without a claim deadline")
+    started = time.monotonic()
+    started_at = datetime.now(timezone.utc)
+    reserve = settings.worker_persist_timeout
+    send_until = min(started + settings.worker_delivery_timeout, item.lease_deadline - reserve)
+    try:
+        result = await worker_io.bounded_call(send_until, worker_io.send, item, allow_http, use_breaker)
+    except TimeoutError:
+        result = DeliveryResult(
+            delivery_id=item.id, attempt_no=item.attempt_count, claim_token=item.claim_token,
+            started_at=started_at, duration_ms=int((time.monotonic() - started) * 1000),
+            response_status=None, error="Timeout during worker dispatch", is_success=False,
+        )
+    # Child processes have private metric registries; publish to the daemon's registry.
+    observe_result(result)
+    next_attempt = None
+    if result.is_circuit_open:
+        next_attempt = compute_breaker_deferral()
+    elif not result.is_success and should_retry(result.attempt_no):
+        next_attempt = compute_next_attempt_time(result.attempt_no, now=result.started_at)
+
+    persist_until = min(item.lease_deadline, time.monotonic() + reserve)
+    await worker_io.bounded_call(persist_until, worker_io.persist, result, next_attempt)
 
 
 async def process_batch(
@@ -45,57 +60,29 @@ async def process_batch(
     allow_http_for_dev: bool = False,
     use_circuit_breaker: bool = True,
 ) -> int:
-    """
-    Process a claimed batch concurrently using asyncio.Semaphore.
+    slots = asyncio.Semaphore(settings.worker_concurrency)
 
-    Args:
-        claimed:              List of claimed deliveries.
-        allow_http_for_dev:   Skip HTTPS-only SSRF requirement (dev mode).
-        use_circuit_breaker:  Pass Redis client to dispatch (True in production,
-                              False in unit tests that don't need Redis).
+    async def process(item):
+        if item.lease_deadline is None:
+            raise ValueError("Missing claim deadline")
+        async with asyncio.timeout(max(0, item.lease_deadline - time.monotonic())):
+            async with slots:
+                await _process_one(item, allow_http_for_dev, use_circuit_breaker)
 
-    Returns the number of deliveries processed.
-    """
-    if not claimed:
-        return 0
-
-    semaphore = asyncio.Semaphore(settings.worker_concurrency)
-    r = get_redis() if use_circuit_breaker else None
-
-    async with httpx.AsyncClient(
-        transport=WebhookTransport(settings.allow_local_receiver), trust_env=False,
-    ) as client:
-        async def _dispatch_and_record(delivery: ClaimedDelivery):
-            async with semaphore:
-                result = await dispatch_single_delivery(
-                    client=client,
-                    delivery=delivery,
-                    allow_http_for_dev=allow_http_for_dev,
-                    redis_client=r,
-                )
-
-                next_attempt: datetime | None = None
-                if result.is_circuit_open:
-                    next_attempt = compute_breaker_deferral()
-                elif not result.is_success and should_retry(result.attempt_no):
-                    next_attempt = compute_next_attempt_time(result.attempt_no, now=result.started_at)
-
-                # Short sync DB transaction, run in a thread so it cannot stall the event
-                # loop (and every other in-flight request's timeout) while the DB is slow.
-                await asyncio.to_thread(_record_outcome, result, next_attempt)
-
-        # return_exceptions: one failed DB write must not abort the batch and close the shared
-        # client under the sibling tasks. Unrecorded rows are re-claimed after their lease.
-        outcomes = await asyncio.gather(
-            *[_dispatch_and_record(d) for d in claimed], return_exceptions=True
-        )
-        for delivery, outcome in zip(claimed, outcomes):
-            if isinstance(outcome, BaseException):
-                logger.error(
-                    "Delivery %s failed to process: %r", delivery.id, outcome, exc_info=outcome
-                )
-
+    outcomes = await asyncio.gather(*(process(item) for item in claimed), return_exceptions=True)
+    for item, outcome in zip(claimed, outcomes):
+        if isinstance(outcome, BaseException):
+            logger.warning("Delivery %s outcome unavailable (%s); lease recovery applies.",
+                           item.id, type(outcome).__name__)
     return len(claimed)
+
+
+async def _cycle(batch_size, lease_seconds, now, allow_http, use_breaker):
+    claimed = await worker_io.bounded_call(
+        time.monotonic() + settings.worker_persist_timeout, worker_io.acquire,
+        batch_size, lease_seconds, now,
+    )
+    return await process_batch(claimed, allow_http, use_breaker)
 
 
 def compute_lease_seconds(
@@ -112,7 +99,7 @@ def compute_lease_seconds(
     Worst case: the batch runs in ceil(batch/concurrency) waves of `timeout` seconds each.
     """
     waves = math.ceil(batch_size / max(1, concurrency))
-    return max(base_lease, int(waves * timeout) + margin)
+    return max(base_lease, math.ceil(waves * timeout) + margin)
 
 
 def run_worker_once(
@@ -128,24 +115,7 @@ def run_worker_once(
     `use_circuit_breaker` defaults to False so existing tests that don't
     run Redis can call this without patching.
     """
-    with SessionLocal() as db:
-        claimed = claim_deliveries(
-            db=db,
-            batch_size=batch_size,
-            lease_seconds=lease_seconds,
-            now=now,
-        )
-
-    if not claimed:
-        return 0
-
-    return asyncio.run(
-        process_batch(
-            claimed,
-            allow_http_for_dev=allow_http_for_dev,
-            use_circuit_breaker=use_circuit_breaker,
-        )
-    )
+    return asyncio.run(_cycle(batch_size, lease_seconds, now, allow_http_for_dev, use_circuit_breaker))
 
 
 async def worker_loop():
@@ -169,22 +139,14 @@ async def worker_loop():
 
     while not stop_event.is_set():
         try:
-            with SessionLocal() as db:
-                claimed = claim_deliveries(
-                    db=db,
-                    batch_size=settings.worker_batch_size,
-                    lease_seconds=compute_lease_seconds(
-                        settings.worker_batch_size,
-                        settings.worker_concurrency,
-                        settings.worker_delivery_timeout,
-                        settings.worker_lease_seconds,
-                    ),
-                )
-
-            if claimed:
-                logger.info("Claimed %d deliveries for dispatch", len(claimed))
-                await process_batch(claimed, allow_http_for_dev=allow_http, use_circuit_breaker=True)
-            else:
+            lease = compute_lease_seconds(
+                settings.worker_batch_size, settings.worker_concurrency,
+                settings.worker_delivery_timeout + settings.worker_persist_timeout,
+                settings.worker_lease_seconds,
+            )
+            claimed = await _cycle(settings.worker_batch_size, lease, None, allow_http, True)
+            WORKER_LAST_CYCLE.set_to_current_time()
+            if not claimed:
                 # No work due, sleep poll interval
                 await asyncio.sleep(settings.worker_poll_interval)
         except Exception as exc:

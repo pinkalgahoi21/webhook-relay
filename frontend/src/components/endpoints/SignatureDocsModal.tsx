@@ -1,4 +1,5 @@
 import React, { useState } from 'react';
+import nodeSnippet from './verifyWebhook.mjs?raw';
 import { Modal } from '../common/Modal';
 import { Button } from '../common/Button';
 import { CodeBlock } from '../common/CodeBlock';
@@ -15,96 +16,16 @@ export const SignatureDocsModal: React.FC<SignatureDocsModalProps> = ({
 }) => {
   const [tab, setTab] = useState<'node' | 'python'>('node');
 
-  const nodeSnippet = `// Node.js (Express / Fastify) Webhook Verification
-import crypto from 'crypto';
+  const pythonSnippet = `# Copy the standalone verifier from webhook-relay/app/services/signature_v2.py.
+from signature_v2 import verify_v2
 
-export function verifyWebhookSignature({
-  rawBody,       // Raw buffer or utf-8 string of request body (do NOT JSON.parse first)
-  signatureHeader, // req.headers['x-webhook-signature']
-  secret,        // whsec_...
-  toleranceSec = 300 // 5 minutes
-}) {
-  if (!signatureHeader) {
-    throw new Error('Missing X-Webhook-Signature header');
-  }
-
-  // Parse t=<timestamp>,v1=<signature>
-  const parts = Object.fromEntries(
-    signatureHeader.split(',').map((p) => p.split('='))
-  );
-
-  const timestamp = parseInt(parts.t, 10);
-  const signature = parts.v1;
-
-  if (!timestamp || !signature) {
-    throw new Error('Invalid signature format');
-  }
-
-  // Check 5-minute timestamp tolerance against replay attacks
-  const now = Math.floor(Date.now() / 1000);
-  if (Math.abs(now - timestamp) > toleranceSec) {
-    throw new Error('Webhook timestamp outside tolerance window');
-  }
-
-  // Compute expected HMAC-SHA256 signature
-  const payload = \`\${timestamp}.\${rawBody}\`;
-  const expectedSignature = crypto
-    .createHmac('sha256', secret)
-    .update(payload, 'utf8')
-    .digest('hex');
-
-  // Constant-time comparison to prevent timing attacks
-  const sigBuffer = Buffer.from(signature, 'hex');
-  const expectedBuffer = Buffer.from(expectedSignature, 'hex');
-
-  if (sigBuffer.length !== expectedBuffer.length ||
-      !crypto.timingSafeEqual(sigBuffer, expectedBuffer)) {
-    throw new Error('HMAC signature mismatch');
-  }
-
-  return true;
-}`;
-
-  const pythonSnippet = `# Python (FastAPI / Flask) Webhook Verification
-import hmac
-import hashlib
-import time
-
-def verify_webhook_signature(
-    raw_body: bytes,        # Raw request body bytes (do NOT parse JSON first)
-    signature_header: str,  # request.headers.get("x-webhook-signature")
-    secret: str,            # whsec_...
-    tolerance_seconds: int = 300  # 5 minutes
-) -> bool:
-    if not signature_header:
-        raise ValueError("Missing X-Webhook-Signature header")
-
-    # Parse t=<timestamp>,v1=<signature>
-    parts = dict(item.split("=", 1) for item in signature_header.split(","))
-    timestamp = int(parts.get("t", 0))
-    signature = parts.get("v1", "")
-
-    if not timestamp or not signature:
-        raise ValueError("Malformed X-Webhook-Signature header")
-
-    # Check 5-minute timestamp tolerance against replay attacks
-    now = int(time.time())
-    if abs(now - timestamp) > tolerance_seconds:
-        raise ValueError("Webhook timestamp outside tolerance window")
-
-    # Compute expected HMAC-SHA256 signature
-    signed_payload = f"{timestamp}.".encode("utf-8") + raw_body
-    expected_signature = hmac.new(
-        secret.encode("utf-8"),
-        signed_payload,
-        hashlib.sha256
-    ).hexdigest()
-
-    # Constant-time comparison to defeat timing attacks
-    if not hmac.compare_digest(signature, expected_signature):
-        raise ValueError("HMAC signature verification failed")
-
-    return True`;
+raw = await request.body()  # enforce a request-size limit before buffering
+msg = verify_v2(endpoint_secret, raw, request.scope["headers"])
+if msg is None:
+    raise HTTPException(401)
+# Use msg.event_type for routing. In one database transaction, insert
+# msg.delivery_id into a unique inbox and apply the effect on first insert.
+# See webhook-relay/examples/verified_receiver.py for a runnable example.`;
 
   return (
     <Modal
@@ -122,15 +43,15 @@ def verify_webhook_signature(
             Signature Header Specification
           </div>
           <p className="text-xs text-indigo-900/90 dark:text-indigo-300/90 mb-2">
-            Every webhook dispatched includes the header:
+            Require one copy each of X-Webhook-Id, X-Webhook-Event-Id, X-Webhook-Event and the signature header.
           </p>
           <code className="block p-2 rounded-lg bg-indigo-100/80 dark:bg-slate-900 text-xs font-mono text-indigo-800 dark:text-indigo-300 font-semibold select-all">
-            X-Webhook-Signature: t=&lt;unix_timestamp&gt;,v1=&lt;hmac_sha256_hex&gt;
+            X-Webhook-Signature: t=&lt;unix_timestamp&gt;,v2=&lt;hmac_sha256_hex&gt;
           </code>
           <div className="mt-2.5 flex items-center gap-1.5 text-xs text-indigo-800/80 dark:text-indigo-300/80">
             <Clock className="w-3.5 h-3.5" />
             <span>
-              Signature payload is computed as: <code className="font-mono font-bold">HMAC-SHA256(secret, "&lt;t&gt;.&lt;raw_body&gt;")</code>
+              Verify the v2 prefix, timestamp, delivery ID, event ID, event type and exact body bytes. Accept timestamps within five minutes and deduplicate verified deliveries before applying business effects.
             </span>
           </div>
         </div>

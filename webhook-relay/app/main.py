@@ -19,6 +19,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from app.db import check_db
 from app.config import settings
+from app.admission import AdmissionMiddleware
 from app.logging import get_logger, setup_logging
 from app.routers import api_keys as api_keys_router
 from app.routers import auth as auth_router
@@ -35,13 +36,14 @@ app = FastAPI(
     title="Webhook Relay",
     description=(
         "A reliable webhook delivery service. "
-        "Register HTTPS endpoints, post events, get guaranteed delivery "
+        "Register HTTPS endpoints and enqueue durable delivery attempts "
         "with retries, circuit breaking and dead-letter replay."
     ),
     version="0.1.0",
 )
 
 # ── Register routers (milestone by milestone) ──────────────────────────────
+app.add_middleware(AdmissionMiddleware)
 app.include_router(auth_router.router)        # M2: /auth/signup, /auth/login
 app.include_router(api_keys_router.router)    # M3: /api-keys
 app.include_router(endpoints_router.router)   # M3: /endpoints

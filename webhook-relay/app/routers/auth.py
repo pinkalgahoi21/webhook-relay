@@ -16,6 +16,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from app.config import settings
+from app.admission import login_quota
 from app.db import get_db
 from app.models.account import Account
 from app.redis_client import get_redis
@@ -196,6 +197,7 @@ def login(body: LoginRequest, db: Session = Depends(get_db)) -> TokenResponse:
     Returns 401 for both "no such account" and "wrong password" — same
     error, same timing.
     """
+    login_quota("account", body.email, settings.login_account_limit)
     account = db.query(Account).filter(Account.email == body.email).first()
 
     # Always verify — even against a dummy hash — to prevent timing attacks.

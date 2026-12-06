@@ -9,7 +9,7 @@ Signing secrets are encrypted at rest with Fernet symmetric encryption.
 import uuid
 from datetime import datetime
 
-from sqlalchemy import DateTime, ForeignKey, Integer, String, Text, func
+from sqlalchemy import CheckConstraint, DateTime, ForeignKey, Integer, String, Text, UniqueConstraint, func
 from sqlalchemy.dialects.postgresql import ARRAY, UUID
 from sqlalchemy.orm import Mapped, mapped_column, relationship
 
@@ -75,6 +75,12 @@ class Endpoint(Base):
     )
 
     account = relationship("Account", back_populates="endpoints")
+
+    __table_args__ = (
+        UniqueConstraint("id", "account_id", name="uq_endpoints_id_account"),
+        CheckConstraint("status IN ('active', 'disabled')", name="ck_endpoints_status_valid"),
+        CheckConstraint("consecutive_failures >= 0", name="ck_endpoints_consecutive_failures_nonneg"),
+    )
 
     def __repr__(self) -> str:
         return f"<Endpoint id={self.id} url={self.url!r} status={self.status!r}>"

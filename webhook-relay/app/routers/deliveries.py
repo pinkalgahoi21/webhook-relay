@@ -157,6 +157,7 @@ def replay_delivery(
 
     now = datetime.now(timezone.utc)
     delivery.status = "pending"
+    delivery.claim_token = None
     delivery.attempt_count = 0
     delivery.next_attempt_at = now
     delivery.lease_until = None

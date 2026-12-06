@@ -48,9 +48,9 @@ This replaces the earlier documented DNS rebinding window between a public DNS c
 
 ## ADR 008: Leases and result checks recover abandoned work
 
-Workers use `SKIP LOCKED` to avoid claiming the same row concurrently, a lease to recover abandoned in-flight rows, and current status/attempt-number checks before accepting a result. The main loop sizes a lease for the number of concurrency waves in a batch.
+Workers use `SKIP LOCKED` to avoid claiming the same row concurrently, a lease to recover abandoned in-flight rows, and a lock-protected check of status, per-claim UUID, attempt number and unexpired database-time lease before accepting a result. The main loop sizes a lease for the number of concurrency waves in a batch.
 
-This reduces ordinary stale-worker overwrites but does not create exactly-once network delivery. A receiver can process a request before a worker crashes, losing the acknowledgement/outcome write. Receivers must deduplicate delivery UUIDs and accept possible reordering.
+This fences state updates even when replay reuses an attempt number but does not create exactly-once network delivery. A receiver can process a request before a worker crashes, losing the acknowledgement/outcome write. Receivers must deduplicate delivery UUIDs and accept possible reordering.
 
 ## ADR 009: Retries use full jitter and dead-letter retention
 
@@ -78,6 +78,6 @@ Benchmark reports now record current-run result objects and runner metadata inst
 
 ## Possible future work, not implemented guarantees
 
-Potential enhancements include retry classification, stronger claim-generation fencing across all replay scenarios, scheduled retention, authentication abuse controls, password recovery/refresh tokens, organizations/roles, managed secret rotation, receiver backpressure policies, historical analytics, and external queue/partitioning strategies at demonstrated scale.
+Potential enhancements include retry classification, scheduled retention, authentication abuse controls, password recovery/refresh tokens, organizations/roles, managed secret rotation, receiver backpressure policies, historical analytics, and external queue/partitioning strategies at demonstrated scale.
 
 A reserved setting or old proposal is not evidence that one of these features exists. Check the implementation and tests before advertising it.

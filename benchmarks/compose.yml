@@ -1,0 +1,66 @@
+# Synthetic services only. Start from a fresh --project-name and named volumes.
+x-env: &env
+  DATABASE_URL: postgresql+psycopg://phase5:fixture@postgres/phase5
+  REDIS_URL: redis://redis:6379/0
+  JWT_SECRET: synthetic-phase-five-test-secret-nonproduction
+  FERNET_KEY: k4jX9jY7q8L9o1P2r3S4t5U6v7W8x9Y0z1A2b3C4d5E=
+  APP_ENV: development
+  ALLOW_LOCAL_RECEIVER: "true"
+  PYTHONPATH: /app:/bench
+  PYTHONDONTWRITEBYTECODE: "1"
+  WORKER_POLL_INTERVAL: "0.15"
+  WORKER_BATCH_SIZE: "4"
+  WORKER_CONCURRENCY: "2"
+  RETRY_BASE_DELAY: "0.5"
+  BREAKER_OPEN_SECONDS: "3"
+x-app: &app
+  image: webhook-relay-api:latest
+  working_dir: /app
+  environment: *env
+  volumes:
+    - ../webhook-relay:/app:ro
+    - .:/bench:ro
+  networks: [lab]
+  mem_limit: 640m
+  cpus: 1.5
+services:
+  postgres:
+    image: postgres:16-alpine
+    environment: {POSTGRES_USER: phase5, POSTGRES_PASSWORD: fixture, POSTGRES_DB: phase5}
+    command: ["postgres","-c","track_io_timing=on","-c","shared_preload_libraries=pg_stat_statements"]
+    volumes: [database:/var/lib/postgresql/data]
+    ports: ["127.0.0.1:55485:5432"]
+    networks: [lab, hostaccess]
+    mem_limit: 768m
+    healthcheck: {test: ["CMD","pg_isready","-U","phase5"], interval: 2s, timeout: 2s, retries: 20}
+  redis:
+    image: redis:7-alpine
+    networks: [lab, hostaccess]
+    ports: ["127.0.0.1:56385:6379"]
+    volumes: [cache:/data]
+    healthcheck: {test: ["CMD","redis-cli","ping"], interval: 2s, timeout: 2s, retries: 20}
+  api:
+    <<: *app
+    command: sh -ec "alembic upgrade head && exec uvicorn app.main:app --host 0.0.0.0 --port 8000 --no-access-log"
+    depends_on: {postgres: {condition: service_healthy}, redis: {condition: service_healthy}}
+    networks: [lab, hostaccess]
+    ports: ["127.0.0.1:18525:8000"]
+    healthcheck: {test: ["CMD","curl","-fsS","http://localhost:8000/health"], interval: 3s, timeout: 3s, retries: 20}
+  worker:
+    <<: *app
+    command: sh -ec "python /bench/monitor.py & exec python -m app.worker"
+    stop_grace_period: 2m
+    depends_on: {api: {condition: service_healthy}}
+    healthcheck: {test: ["CMD","curl","-fsS","http://localhost:9100/metrics"], interval: 5s, timeout: 3s, retries: 15}
+  mock-receiver:
+    <<: *app
+    command: python /bench/subscriber.py
+    volumes: [".:/bench:ro","../webhook-relay:/app:ro","inbox:/tmp"]
+    healthcheck: {test: ["CMD","curl","-fsS","http://localhost:8080/health"], interval: 3s, timeout: 3s, retries: 15}
+networks:
+  lab: {internal: true}
+  hostaccess: {}
+volumes:
+  database: {}
+  cache: {}
+  inbox: {}

@@ -2,6 +2,22 @@
 
 Paths are relative to the repository root. This is the inventory of maintained source/configuration/documentation, not installed packages, runtime state, or generated build files. Read the [project guide](PROJECT_GUIDE.md) for how these parts interact.
 
+## Repository map and reading order
+
+```text
+.github/workflows/   CI
+webhook-relay/       app/, migrations/, tests/, examples/, mock_receiver/, scripts/, docs/
+frontend/            src/, e2e/, build and server configuration
+benchmarks/          optional engineering tools and private fixture definitions
+scripts/             release build helpers
+docs/                technical references and performance figures in assets/
+repository root      README, DEPLOYMENT, Compose variants and environment template
+```
+
+Start with README.md, then PROJECT_GUIDE.md. Follow one event from app/main.py through routers/events.py, services/ingestion.py, services/delivery.py and worker.py. Read frontend/src/App.tsx for the dashboard routes. Use DEVELOPMENT.md for tests and DEPLOYMENT.md for rollout. Normal development uses the active source, migrations, manifests and test suites. Private historical results are only needed when auditing or reproducing a prior experiment. See [benchmark inputs](../benchmarks/README.md).
+
+The latest migration, `b7e4c19a2d80_enforce_f07_integrity_constraints.py`, enforces database integrity. Preserve it with its predecessors. The backend tests `test_f07_constraints.py`, `test_f14_idempotency.py` and `test_proxy_config.py` cover schema constraints, typed producer replay and proxy configuration. `app/admission.py` applies request admission before route processing. Local .env files configure a particular installation. Generated dist, bytecode and TypeScript metadata can be rebuilt. The local virtual environment may depend directly on the interpreter under .cache/python.
+
 ## Root and delivery configuration
 
 - `README.md` — entry point, supported root-level startup commands, local addresses, feature boundaries, and documentation navigation.
@@ -22,6 +38,12 @@ Paths are relative to the repository root. This is the inventory of maintained s
 - `docs/FILE_REFERENCE.md` — this inventory, including every maintained file's responsibility.
 - `docs/DEVELOPMENT.md` — reproducible local setup, Compose project naming, host Python/frontend development, isolated test databases, migrations, and housekeeping.
 - `docs/API.md` — base URLs, credentials, endpoint groups, example event integration, failure responses, and receiver signature verification.
+- `docs/SIGNATURE_PROTOCOL.md` — wire contract, test vectors, and v1-to-v2 migration rules for signed webhooks.
+- `docs/BACKUP_RESTORE.md` — PostgreSQL backup/restore runbook, Fernet key & Redis recovery dependencies, and snapshot-rollback duplicate-delivery handling.
+- `docs/OPERATIONS_RUNBOOK.md` — SRE observability inventory, direct Postgres queries, and incident/recovery procedures.
+- `docs/FAILURE_RECOVERY.md` — summary of isolated distributed failure drills.
+- `docs/PERFORMANCE_ANALYSIS.md` — summary of multi-worker scaling, sustained load, and PostgreSQL performance profiles (`docs/assets/*.png`).
+- `benchmarks/` — reproducible Python benchmark, failure-drill, and backup-restore verification tooling (`*.py`, `compose*.yml`, `INVARIANTS.md`, `phase5d_limits.md`). Raw result dumps are archived outside the application repository.
 - `frontend/README.md` — frontend-specific entry point and commands, linking to the shared guides instead of duplicating backend/deployment instructions.
 - `webhook-relay/README.md` — backend-specific entry point and working-directory guidance, pointing Docker users back to the repository root.
 - `webhook-relay/docs/DECISIONS.md` — current architecture choices and tradeoffs; implemented behavior is separated from possible future work.
@@ -123,6 +145,7 @@ Paths are relative to the repository root. This is the inventory of maintained s
 - `webhook-relay/app/db.py` — SQLAlchemy declarative base, synchronous engine/session factory, request-scoped database dependency, and health query.
 - `webhook-relay/app/deps.py` — JWT/account and ingestion-key/account dependencies; validates credentials before returning a tenant context.
 - `webhook-relay/app/main.py` — FastAPI metadata, production deployment prefix, router registration, logging setup, and dependency health endpoint.
+- `webhook-relay/app/worker_io.py` — killable claim, dispatch and persistence operations with PostgreSQL time limits.
 - `webhook-relay/app/worker.py` — signal-aware poll loop, lease sizing, batch processing/concurrency, thread-offloaded result writes, transport construction, and separate worker metrics listener.
 - `webhook-relay/app/redis_client.py` — lazy shared Redis client with response decoding and bounded connection/socket timeouts.
 - `webhook-relay/app/logging.py` — structlog configuration, timestamps/levels, recursive sensitive-key redaction, and logger factory.
@@ -174,7 +197,11 @@ Paths are relative to the repository root. This is the inventory of maintained s
 - `webhook-relay/app/services/retry.py` — bounded full-jitter exponential delay, next-attempt timestamps, retry eligibility, and jittered breaker deferral.
 - `webhook-relay/app/services/circuit_breaker.py` — Redis keys, state queries, Lua guard/failure transitions, half-open probe lock, success reset, and fail-open behavior.
 - `webhook-relay/app/services/rate_limiter.py` — fixed-window Redis Lua counter with atomic TTL, API-key bucket selection, limit exception, and selectable fail-open/fail-closed behavior.
-- `webhook-relay/app/services/signing.py` — timestamped HMAC-SHA256 signature generation and raw-body verification with replay-window and constant-time comparison.
+- `webhook-relay/app/services/signing.py` implements the legacy v1 MAC.
+- `webhook-relay/app/services/signature_v2.py` builds and verifies v2 messages. See `docs/SIGNATURE_PROTOCOL.md` for the wire contract and migration.
+- `frontend/src/components/endpoints/verifyWebhook.mjs` supplies the dashboard's Node example. Its adjacent test checks the published signature and metadata validation.
+- `webhook-relay/examples/verified_receiver.py` verifies a bounded raw request and atomically deduplicates a local business write in SQLite.
+- `webhook-relay/tests/test_signature_v2.py` exercises signing, verification, migration and the receiver against independent fixtures in `webhook-relay/tests/signature_vectors.json`.
 - `webhook-relay/app/services/email.py` — verification-email text/HTML construction, SMTP/SSL/STARTTLS sending, development-only simulation, and delivery failure reporting.
 
 ### Schema migrations
@@ -183,6 +210,7 @@ Paths are relative to the repository root. This is the inventory of maintained s
 - `webhook-relay/migrations/script.py.mako` — template for newly generated migration revision files.
 - `webhook-relay/migrations/versions/2ae15c2b7c87_create_accounts_table.py` — initial account table migration and its downgrade.
 - `webhook-relay/migrations/versions/44c7c1d296b4_create_api_keys_and_endpoints_tables.py` — next revision, adding key/destination storage and ownership constraints.
+- `webhook-relay/migrations/versions/f11d90a85b73_add_delivery_claim_token.py` — adds the nullable per-claim ownership token.
 - `webhook-relay/migrations/versions/c832fc0e9102_create_events_deliveries_and_delivery_.py` — next revision, adding event/queue/attempt tables, idempotency constraint, and supporting indexes.
 
 All three revisions are required for a fresh database, even when existing installations have applied them already.
@@ -204,6 +232,8 @@ All three revisions are required for a fresh database, even when existing instal
 - `webhook-relay/tests/test_delivery_dashboard.py` — aggregate counts beyond list limits, tenant-safe event filtering, and live breaker information in endpoint responses.
 - `webhook-relay/tests/test_deployment_regressions.py` — production signup verification, OTP send/guess limits, Redis/SMTP failures, development-code logging restrictions, and malformed destination validation.
 - `webhook-relay/tests/test_endpoints.py` — tenant destination CRUD, validation, encrypted secrets, and status/subscription updates.
+- `webhook-relay/tests/test_worker_deadline.py` — worker budgets, real database contention, cancellation and loopback HTTP regressions.
+- `webhook-relay/tests/test_claim_fencing.py` — PostgreSQL replay, ownership, expiry, process termination and concurrent transition regressions.
 - `webhook-relay/tests/test_hardening.py` — response/deadline bounds, stale-result fencing, queue ordering, concurrent idempotency, lease sizing, and other reliability regressions.
 - `webhook-relay/tests/test_health.py` — health success/failure contracts.
 - `webhook-relay/tests/test_ingestion.py` — event acceptance, idempotency, fan-out, event listing/detail, and persistence behavior.
@@ -232,3 +262,5 @@ All three revisions are required for a fresh database, even when existing instal
 ## Consolidation performed
 
 The old backend-only Compose copies, nested inactive CI workflow, duplicate backend environment template/deployment guide, boilerplate migration README, tracked TypeScript cache, and overlapping explanation/interview notes were removed. Useful concepts now live in the maintained guide and architecture decisions. The short demo override moved to the repository root; application code, schema history, tests, lockfiles, and useful tools remain.
+
+`webhook-relay/tests/test_resource_limits.py` checks request admission, concurrent password work and response preview bounds. `frontend/src/components/endpoints/verifyWebhook.test.mjs` verifies the dashboard webhook verification example. Both are development tests. The checked-in lockfile, migration chain and signing test vectors must stay synchronized with their respective code and verification steps.

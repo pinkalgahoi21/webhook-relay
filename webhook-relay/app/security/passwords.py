@@ -14,10 +14,29 @@ The PasswordHasher defaults are: time_cost=3, memory_cost=65536 (64MB),
 parallelism=4.  These are the OWASP-recommended minimums for Argon2id.
 """
 
+from contextlib import contextmanager
+from threading import BoundedSemaphore
+
+from fastapi import HTTPException
+from app.config import settings
 from argon2 import PasswordHasher
 from argon2.exceptions import VerifyMismatchError, VerificationError, InvalidHashError
 
 _ph = PasswordHasher()  # module-level singleton; cheap to reuse
+
+
+_hash_slots = BoundedSemaphore(settings.auth_concurrency)
+
+
+@contextmanager
+def _password_slot():
+    # A cancelled HTTP waiter cannot release another thread's running Argon2 job.
+    if not _hash_slots.acquire(blocking=False):
+        raise HTTPException(503, "Authentication temporarily busy.", headers={"Retry-After": "1"})
+    try:
+        yield
+    finally:
+        _hash_slots.release()
 
 
 def hash_password(plain: str) -> str:
@@ -25,7 +44,8 @@ def hash_password(plain: str) -> str:
     Hash a plaintext password with Argon2id.
     Returns the encoded hash string (includes algorithm, params and salt).
     """
-    return _ph.hash(plain)
+    with _password_slot():
+        return _ph.hash(plain)
 
 
 def verify_password(plain: str, hashed: str) -> bool:
@@ -40,7 +60,8 @@ def verify_password(plain: str, hashed: str) -> bool:
     hash.  We don't implement rehash-on-login in the MVP (out of scope).
     """
     try:
-        return _ph.verify(hashed, plain)
+        with _password_slot():
+            return _ph.verify(hashed, plain)
     except VerifyMismatchError:
         return False
     except (VerificationError, InvalidHashError):

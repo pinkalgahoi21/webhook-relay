@@ -112,18 +112,21 @@ def test_two_concurrent_workers_never_claim_same_delivery():
         sess1.add(ep)
         sess1.flush()
 
-        evt = Event(
-            account_id=acc.id,
-            type="test.event",
-            payload={"msg": "race"},
-            idempotency_key=f"race-key-{uuid.uuid4()}",
-        )
-        sess1.add(evt)
+        events = [
+            Event(
+                account_id=acc.id,
+                type="test.event",
+                payload={"msg": "race", "seq": idx},
+                idempotency_key=f"race-key-{idx}-{uuid.uuid4()}",
+            )
+            for idx in range(4)
+        ]
+        sess1.add_all(events)
         sess1.flush()
 
         deliveries = [
-            Delivery(event_id=evt.id, endpoint_id=ep.id, status="pending", attempt_count=0)
-            for _ in range(4)
+            Delivery(account_id=acc.id, event_id=evt.id, endpoint_id=ep.id, status="pending", attempt_count=0)
+            for evt in events
         ]
         sess1.add_all(deliveries)
         sess1.commit()
@@ -188,9 +191,11 @@ def test_crashed_worker_lease_expiry(db_session: Session, create_account):
     # Simulate a crashed delivery: in_flight with lease expired 10 minutes ago
     ten_minutes_ago = datetime.now(timezone.utc) - timedelta(minutes=10)
     crashed_delivery = Delivery(
+        account_id=acc_id,
         event_id=evt.id,
         endpoint_id=ep.id,
         status="in_flight",
+        claim_token=uuid.uuid4(),
         attempt_count=1,
         lease_until=ten_minutes_ago,
     )
@@ -220,6 +225,7 @@ async def test_dispatch_single_delivery_success(httpx_mock):
     encrypted_secret = encrypt_secret(secret)
 
     delivery = ClaimedDelivery(
+        claim_token=uuid.uuid4(),
         id=uuid.uuid4(),
         event_id=uuid.uuid4(),
         endpoint_id=uuid.uuid4(),
@@ -249,9 +255,9 @@ async def test_dispatch_single_delivery_success(httpx_mock):
     assert "X-Webhook-Signature" in sent_request.headers
 
     # Verify signature
-    sig = sent_request.headers["X-Webhook-Signature"]
-    body_text = sent_request.content.decode("utf-8")
-    assert verify_signature(secret, body_text, sig)
+    from app.services.signature_v2 import verify_v2
+    verified = verify_v2(secret, sent_request.content, sent_request.headers.raw)
+    assert verified and verified.event_id == str(delivery.event_id)
 
 
 # ── 5. Delivery Attempt Audit Logging ──────────────────────────────────────
@@ -280,9 +286,12 @@ def test_record_delivery_attempt_updates_state(db_session: Session, create_accou
     db_session.flush()
 
     delivery = Delivery(
+        account_id=acc_id,
         event_id=evt.id,
         endpoint_id=ep.id,
         status="in_flight",
+        claim_token=uuid.uuid4(),
+        lease_until=datetime.now(timezone.utc) + timedelta(minutes=1),
         attempt_count=1,
     )
     db_session.add(delivery)
@@ -291,6 +300,7 @@ def test_record_delivery_attempt_updates_state(db_session: Session, create_accou
     # 1. Record a failed attempt
     from app.services.delivery import DeliveryResult
     failed_result = DeliveryResult(
+        claim_token=delivery.claim_token,
         delivery_id=delivery.id,
         attempt_no=1,
         started_at=datetime.now(timezone.utc),
@@ -316,9 +326,12 @@ def test_record_delivery_attempt_updates_state(db_session: Session, create_accou
 
     # 2. Simulate the worker re-claiming the delivery for attempt 2, then record success
     delivery.status = "in_flight"
+    delivery.claim_token = uuid.uuid4()
     delivery.attempt_count = 2
+    delivery.lease_until = datetime.now(timezone.utc) + timedelta(minutes=1)
     db_session.commit()
     success_result = DeliveryResult(
+        claim_token=delivery.claim_token,
         delivery_id=delivery.id,
         attempt_no=2,
         started_at=datetime.now(timezone.utc),
@@ -357,18 +370,20 @@ def test_circuit_breaker_open_delivery_skipped_no_attempt_increment(db_session: 
     db_session.add_all([ep, ev])
     db_session.flush()
 
-    delivery = Delivery(event_id=ev.id, endpoint_id=ep.id, status="pending", attempt_count=0)
+    delivery = Delivery(account_id=acc.id, event_id=ev.id, endpoint_id=ep.id, status="pending", attempt_count=0)
     db_session.add(delivery)
     db_session.commit()
 
     # Simulate claim: claim_deliveries increments attempt_count to 1 and marks in_flight
     delivery.status = "in_flight"
+    delivery.claim_token = uuid.uuid4()
     delivery.attempt_count = 1
     delivery.lease_until = datetime.now(timezone.utc) + timedelta(seconds=60)
     db_session.commit()
 
     # Dispatch returns circuit open result
     cb_result = DeliveryResult(
+        claim_token=delivery.claim_token,
         delivery_id=delivery.id,
         attempt_no=1,
         started_at=datetime.now(timezone.utc),

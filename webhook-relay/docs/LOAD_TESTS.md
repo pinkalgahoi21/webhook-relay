@@ -24,7 +24,7 @@ Activate a Python environment with the backend development requirements, then ru
 python webhook-relay/scripts/demo.py --api-url http://localhost:8000 --receiver-url http://localhost:8080
 ```
 
-The default registered destination is `http://mock-receiver:8080/webhook`, resolved on the Docker network. The script inspects the root Compose worker, creates a disposable tenant/key/endpoint, ingests events, checks signatures, simulates outages, inspects retries/breakers, replays failed work, and reads metrics. Some later inspection uses direct database/Redis helpers, so use matching host settings rather than pointing only the HTTP URL at an unrelated environment.
+The default registered destination is `http://mock-receiver:8080/webhook`, resolved on the Docker network. The script inspects the root Compose worker, creates a disposable tenant/key/endpoint, ingests events, observes signed delivery traffic, simulates outages, inspects retries/breakers, replays failed work, and reads metrics. Some later inspection uses direct database/Redis helpers, so use matching host settings rather than pointing only the HTTP URL at an unrelated environment.
 
 For an already-running named project such as the local preview, set `COMPOSE_PROJECT_NAME=relay-ui-review` in the shell before invoking the tool. Docker's CLI must be on that shell's PATH. `--wait-cooldown` waits for the real breaker open interval instead of the default local shortcut that clears breaker state. The API and worker must actually be configured for local receiver access; changing a client-side setting cannot relax a running server's protection.
 

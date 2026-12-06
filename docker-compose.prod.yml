@@ -36,8 +36,6 @@ services:
     restart: always
 
   worker:
-    ports:
-      - "127.0.0.1:9100:9100"
     environment:
       JWT_SECRET: "${JWT_SECRET:?JWT_SECRET must be set in .env}"
       APP_ENV: "production"
@@ -64,6 +62,7 @@ services:
       - "443:443"
     environment:
       DOMAIN: "${DOMAIN:?DOMAIN must be set in .env}"
+      REQUEST_BODY_BYTES: ${REQUEST_BODY_BYTES:-524288}
     volumes:
       - ./webhook-relay/Caddyfile:/etc/caddy/Caddyfile:ro
       - caddy_data:/data

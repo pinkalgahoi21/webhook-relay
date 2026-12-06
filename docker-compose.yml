@@ -45,6 +45,15 @@ services:
       FERNET_KEY: ${FERNET_KEY:-k4jX9jY7q8L9o1P2r3S4t5U6v7W8x9Y0z1A2b3C4d5E=}
       APP_ENV: ${APP_ENV:-development}
       ALLOW_LOCAL_RECEIVER: ${ALLOW_LOCAL_RECEIVER:-true}
+      FORWARDED_ALLOW_IPS: "${FORWARDED_ALLOW_IPS:-}"
+      REQUEST_BODY_BYTES: ${REQUEST_BODY_BYTES:-524288}
+      AUTH_BODY_BYTES: ${AUTH_BODY_BYTES:-16384}
+      REQUEST_BODY_TIMEOUT: ${REQUEST_BODY_TIMEOUT:-10}
+      REQUEST_CONCURRENCY: ${REQUEST_CONCURRENCY:-64}
+      AUTH_CONCURRENCY: ${AUTH_CONCURRENCY:-2}
+      LOGIN_IP_LIMIT: ${LOGIN_IP_LIMIT:-30}
+      LOGIN_ACCOUNT_LIMIT: ${LOGIN_ACCOUNT_LIMIT:-10}
+      LOGIN_WINDOW_SECONDS: ${LOGIN_WINDOW_SECONDS:-60}
       SMTP_HOST: ${SMTP_HOST:-}
       SMTP_PORT: ${SMTP_PORT:-587}
       SMTP_USER: ${SMTP_USER:-}
@@ -64,8 +73,16 @@ services:
       dockerfile: Dockerfile
     command: python -m app.worker
     ports:
-      - "127.0.0.1:9100:9100"   # worker Prometheus metrics
+      - "127.0.0.1::9100"   # unique loopback port per replica
+    stop_grace_period: 2m
     environment:
+      WEBHOOK_V1_UNTIL: ${WEBHOOK_V1_UNTIL:-0}
+      WORKER_DELIVERY_TIMEOUT: ${WORKER_DELIVERY_TIMEOUT:-10}
+      WORKER_MAX_RESPONSE_BYTES: ${WORKER_MAX_RESPONSE_BYTES:-4096}
+      WORKER_PERSIST_TIMEOUT: ${WORKER_PERSIST_TIMEOUT:-5}
+      WORKER_LEASE_SECONDS: ${WORKER_LEASE_SECONDS:-60}
+      WORKER_BATCH_SIZE: ${WORKER_BATCH_SIZE:-50}
+      WORKER_CONCURRENCY: ${WORKER_CONCURRENCY:-10}
       JWT_SECRET: ${JWT_SECRET:-relay-dev-jwt-secret-min-32-chars-long}
       DATABASE_URL: ${DOCKER_DATABASE_URL:-postgresql+psycopg://${POSTGRES_USER:-relay}:${POSTGRES_PASSWORD:-relay_dev_password}@postgres:5432/${POSTGRES_DB:-relay}}
       REDIS_URL: ${DOCKER_REDIS_URL:-redis://redis:6379/0}
@@ -73,6 +90,8 @@ services:
       APP_ENV: ${APP_ENV:-development}
       ALLOW_LOCAL_RECEIVER: ${ALLOW_LOCAL_RECEIVER:-true}
     depends_on:
+      api:
+        condition: service_healthy
       postgres:
         condition: service_healthy
       redis:
@@ -88,6 +107,8 @@ services:
     build:
       context: ./webhook-relay
       dockerfile: Dockerfile
+    environment:
+      MOCK_WEBHOOK_SECRET: ${MOCK_WEBHOOK_SECRET:-}
     command: uvicorn mock_receiver.main:app --host 0.0.0.0 --port 8080
     ports:
       - "8080:8080"

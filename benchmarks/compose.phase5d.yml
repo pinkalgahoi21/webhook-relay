@@ -1,0 +1,8 @@
+# Used together with compose.phase5c.yml. Apply the same pin to the subscriber.
+services:
+  mock-receiver:
+    environment:
+      PYTHONPATH: /phase5-pin:/app:/bench
+    volumes:
+      - ../.venv/Lib/site-packages/anyio:/phase5-pin/anyio:ro
+      - ../.venv/Lib/site-packages/anyio-4.15.1.dist-info:/phase5-pin/anyio-4.15.1.dist-info:ro

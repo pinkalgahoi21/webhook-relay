@@ -33,13 +33,15 @@ def test_metrics_reflects_queue_depth(client: TestClient, db_session, create_acc
     """GET /metrics queries PostgreSQL to update delivery_queue_depth gauge."""
     acc = create_account("queue_depth_metrics@example.com")
     ep = Endpoint(account_id=acc["id"], url="https://example.com/hook", secret_encrypted="enc")
-    ev = Event(account_id=acc["id"], type="test", payload={}, idempotency_key="idemp_m8_qd")
-    db_session.add_all([ep, ev])
+    ev1 = Event(account_id=acc["id"], type="test", payload={}, idempotency_key="idemp_m8_qd_1")
+    ev2 = Event(account_id=acc["id"], type="test", payload={}, idempotency_key="idemp_m8_qd_2")
+    ev3 = Event(account_id=acc["id"], type="test", payload={}, idempotency_key="idemp_m8_qd_3")
+    db_session.add_all([ep, ev1, ev2, ev3])
     db_session.flush()
 
-    d1 = Delivery(event_id=ev.id, endpoint_id=ep.id, status="pending")
-    d2 = Delivery(event_id=ev.id, endpoint_id=ep.id, status="pending")
-    d3 = Delivery(event_id=ev.id, endpoint_id=ep.id, status="succeeded")
+    d1 = Delivery(account_id=acc["id"], event_id=ev1.id, endpoint_id=ep.id, status="pending")
+    d2 = Delivery(account_id=acc["id"], event_id=ev2.id, endpoint_id=ep.id, status="pending")
+    d3 = Delivery(account_id=acc["id"], event_id=ev3.id, endpoint_id=ep.id, status="succeeded")
     db_session.add_all([d1, d2, d3])
     db_session.commit()
 

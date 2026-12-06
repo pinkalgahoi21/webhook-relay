@@ -1,0 +1,7 @@
+# Benchmark tooling and historical inputs
+
+Normal API, frontend, CI and deployment workflows run independently of the engineering archive. Run commands from the repository root. Use a disposable working copy and an isolated local database, Redis and subscriber for experiments.
+
+For a historical read-back, copy the private archive’s `recovered/benchmarks/results/` to `benchmarks/results/` in the disposable copy. Preserve filenames. The recovery manifest records Git line-ending normalization. Four Phase 5D logs were lost during historical cleanup, so the original 19-file verifier cannot pass against this reconstruction. Check original hashes and document missing inputs. Keep immutable reports in the archive. Drivers that append handoffs also expect a writable `remediation/` directory in the disposable copy.
+
+`common.py` defines fixture conventions. `measure.py`, `monitor.py` and `subscriber.py` implement workloads and observations. The phase5c modules exercise failure recovery. The phase5d modules measure and analyze performance. The phase5e modules exercise restoration and reconciliation. Read INVARIANTS.md, phase5d_limits.md and the chosen driver before running it. The Compose base and phase-specific overrides select the historical services and package overlays. Several drivers assume specific project names, ports or the original private fixture. Match those assumptions in isolation before using them. Archived phase5e, phase5f and phase6 directories contain later release evidence.

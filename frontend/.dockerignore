@@ -8,3 +8,7 @@ test-results
 .env
 .env.*
 
+# Local database exports and private keys
+*.dump
+*.p12
+*.key

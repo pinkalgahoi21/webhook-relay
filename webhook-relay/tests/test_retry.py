@@ -105,9 +105,12 @@ def test_transition_to_dead_state(db_session: Session, create_account):
     db_session.flush()
 
     delivery = Delivery(
+        account_id=acc_id,
         event_id=evt.id,
         endpoint_id=ep.id,
         status="in_flight",
+        claim_token=uuid.uuid4(),
+        lease_until=datetime.now(timezone.utc) + timedelta(minutes=1),
         attempt_count=5,  # Max attempts
     )
     db_session.add(delivery)
@@ -115,6 +118,7 @@ def test_transition_to_dead_state(db_session: Session, create_account):
 
     # Attempt 5 fails and retry budget is exhausted -> next_attempt_at is None
     failed_result = DeliveryResult(
+        claim_token=delivery.claim_token,
         delivery_id=delivery.id,
         attempt_no=5,
         started_at=datetime.now(timezone.utc),
@@ -155,6 +159,7 @@ def test_replay_dead_delivery(client: TestClient, create_account, db_session: Se
     db_session.flush()
 
     delivery = Delivery(
+        account_id=acc_id,
         event_id=evt.id,
         endpoint_id=ep.id,
         status="dead",
@@ -199,7 +204,7 @@ def test_replay_non_dead_delivery_rejected(client: TestClient, create_account, d
     db_session.flush()
 
     # Delivery in pending status
-    delivery = Delivery(event_id=evt.id, endpoint_id=ep.id, status="pending")
+    delivery = Delivery(account_id=acc_id, event_id=evt.id, endpoint_id=ep.id, status="pending")
     db_session.add(delivery)
     db_session.commit()
 
@@ -228,7 +233,7 @@ def test_delivery_tenant_isolation(client: TestClient, create_account, db_sessio
     db_session.add(evt)
     db_session.flush()
 
-    delivery_a = Delivery(event_id=evt.id, endpoint_id=ep.id, status="dead")
+    delivery_a = Delivery(account_id=a_id, event_id=evt.id, endpoint_id=ep.id, status="dead")
     db_session.add(delivery_a)
     db_session.commit()
 
@@ -259,13 +264,15 @@ def test_list_deliveries_filtering(client: TestClient, create_account, db_sessio
     db_session.add(ep)
     db_session.flush()
 
-    evt = Event(account_id=acc_id, type="test.filter", payload={}, idempotency_key="filt-01")
-    db_session.add(evt)
+    evt1 = Event(account_id=acc_id, type="test.filter", payload={}, idempotency_key="filt-01")
+    evt2 = Event(account_id=acc_id, type="test.filter", payload={}, idempotency_key="filt-02")
+    evt3 = Event(account_id=acc_id, type="test.filter", payload={}, idempotency_key="filt-03")
+    db_session.add_all([evt1, evt2, evt3])
     db_session.flush()
 
-    d1 = Delivery(event_id=evt.id, endpoint_id=ep.id, status="pending")
-    d2 = Delivery(event_id=evt.id, endpoint_id=ep.id, status="succeeded")
-    d3 = Delivery(event_id=evt.id, endpoint_id=ep.id, status="dead")
+    d1 = Delivery(account_id=acc_id, event_id=evt1.id, endpoint_id=ep.id, status="pending")
+    d2 = Delivery(account_id=acc_id, event_id=evt2.id, endpoint_id=ep.id, status="succeeded")
+    d3 = Delivery(account_id=acc_id, event_id=evt3.id, endpoint_id=ep.id, status="dead")
     db_session.add_all([d1, d2, d3])
     db_session.commit()
 
