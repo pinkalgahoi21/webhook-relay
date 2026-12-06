@@ -43,7 +43,7 @@ The latest migration, `b7e4c19a2d80_enforce_f07_integrity_constraints.py`, enfor
 - `docs/OPERATIONS_RUNBOOK.md` — SRE observability inventory, direct Postgres queries, and incident/recovery procedures.
 - `docs/FAILURE_RECOVERY.md` — summary of isolated distributed failure drills.
 - `docs/PERFORMANCE_ANALYSIS.md` — summary of multi-worker scaling, sustained load, and PostgreSQL performance profiles (`docs/assets/*.png`).
-- `benchmarks/` — reproducible Python benchmark, failure-drill, and backup-restore verification tooling (`*.py`, `compose*.yml`, `INVARIANTS.md`, `phase5d_limits.md`). Raw result dumps are archived outside the application repository.
+- `benchmarks/` — local measurement and failure drivers (`measure.py`, `failures.py`), shared setup (`common.py`), environment capture (`environment.py`), worker resource sampling (`monitor.py`) and signed subscriber (`subscriber.py`). See the benchmark guide for Compose setup and the reconciliation contract.
 - `frontend/README.md` — frontend-specific entry point and commands, linking to the shared guides instead of duplicating backend/deployment instructions.
 - `webhook-relay/README.md` — backend-specific entry point and working-directory guidance, pointing Docker users back to the repository root.
 - `webhook-relay/docs/DECISIONS.md` — current architecture choices and tradeoffs; implemented behavior is separated from possible future work.

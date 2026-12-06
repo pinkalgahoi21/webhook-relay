@@ -27,7 +27,7 @@ services:
   postgres:
     image: postgres:16-alpine
     environment: {POSTGRES_USER: phase5, POSTGRES_PASSWORD: fixture, POSTGRES_DB: phase5}
-    command: ["postgres","-c","track_io_timing=on","-c","shared_preload_libraries=pg_stat_statements"]
+    command: ["postgres","-c","track_commit_timestamp=on","-c","track_io_timing=on","-c","shared_preload_libraries=pg_stat_statements"]
     volumes: [database:/var/lib/postgresql/data]
     ports: ["127.0.0.1:55485:5432"]
     networks: [lab, hostaccess]

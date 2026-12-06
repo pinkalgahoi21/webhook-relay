@@ -1,7 +1,23 @@
-# Benchmark tooling and historical inputs
+# Local webhook benchmark fixture
 
-Normal API, frontend, CI and deployment workflows run independently of the engineering archive. Run commands from the repository root. Use a disposable working copy and an isolated local database, Redis and subscriber for experiments.
+From the repository root, use Docker Compose and a Python environment with the backend development requirements installed. Use a fresh synthetic project whose alphanumeric name starts with `relayp5`. The host driver uses fixed loopback ports 18525 (API), 55485 (PostgreSQL) and 56385 (Redis). Confirm all three are free. A different project name does not isolate occupied host ports. Workers and the signed subscriber communicate over the internal lab network.
 
-For a historical read-back, copy the private archive’s `recovered/benchmarks/results/` to `benchmarks/results/` in the disposable copy. Preserve filenames. The recovery manifest records Git line-ending normalization. Four Phase 5D logs were lost during historical cleanup, so the original 19-file verifier cannot pass against this reconstruction. Check original hashes and document missing inputs. Keep immutable reports in the archive. Drivers that append handoffs also expect a writable `remediation/` directory in the disposable copy.
+Example in PowerShell, with the Python environment activated:
 
-`common.py` defines fixture conventions. `measure.py`, `monitor.py` and `subscriber.py` implement workloads and observations. The phase5c modules exercise failure recovery. The phase5d modules measure and analyze performance. The phase5e modules exercise restoration and reconciliation. Read INVARIANTS.md, phase5d_limits.md and the chosen driver before running it. The Compose base and phase-specific overrides select the historical services and package overlays. Several drivers assume specific project names, ports or the original private fixture. Match those assumptions in isolation before using them. Archived phase5e, phase5f and phase6 directories contain later release evidence.
+```powershell
+$env:PHASE5_PROJECT = 'relayp5fresh01'
+docker build -t webhook-relay-api:latest ./webhook-relay
+docker compose -p $env:PHASE5_PROJECT -f benchmarks/compose.yml up -d --wait postgres redis api mock-receiver worker
+docker compose -p $env:PHASE5_PROJECT -f benchmarks/compose.yml exec -T postgres psql -U phase5 -d phase5 -c 'SHOW track_commit_timestamp'
+python benchmarks/environment.py
+Push-Location benchmarks
+python -c "import httpx,measure; from common import connect; c=connect(); client=httpx.Client(trust_env=False); r=measure.case(c,client,'smoke',1,1024,2,5,workers=1); assert r['accepted']==5 and r['commits']==10 and r['duplicate_requests']==0; client.close(); c.close()"
+Pop-Location
+docker compose -p $env:PHASE5_PROJECT -f benchmarks/compose.yml stop
+```
+
+Check that PostgreSQL reports `on` before collecting timestamps. The dedicated Compose configuration enables this at server startup. The API applies migrations; the driver creates synthetic tenants and endpoints. Docker workers run the resource monitor and the subscriber records signed receipts and unique business effects in SQLite. Use a dedicated development Docker environment where the local image tag is available for this fixture.
+
+The short check exercises two recipients per event. The driver compares accepted event IDs, tenant ownership, delivery rows, attempts and signed receipts before saving a result under ignored `benchmarks/results/`. Use the check for correctness. Five events do not establish throughput. For larger experiments inspect the workload and [invariants](INVARIANTS.md) first. Ingestion-only runs require workers stopped. Scaling changes replica counts. The failure driver deliberately interrupts fixture services; pass a specific scenario in a disposable project. Stop the fixture when finished and retain any evidence you need.
+
+The performance and failure reports document earlier measurements. Their phase-specific scripts, overlays and raw inputs are private engineering evidence. The original public tooling revision is `156247b41f9a8a2a18d8dd6b723e01e0c7ec693c`. Four original Phase 5D logs are unavailable. Normal development and fresh fixture checks require no private inputs.

@@ -143,4 +143,4 @@ Production deployment instructions, TLS setup, secrets management, and backup/op
 - [BACKUP_RESTORE.md](docs/BACKUP_RESTORE.md) · [OPERATIONS_RUNBOOK.md](docs/OPERATIONS_RUNBOOK.md) — Disaster recovery & SRE runbooks
 - [DEVELOPMENT.md](docs/DEVELOPMENT.md) · [FILE_REFERENCE.md](docs/FILE_REFERENCE.md) · [DEPLOYMENT.md](DEPLOYMENT.md)
 
-For historical workload inputs and fixture requirements, see the [benchmark guide](benchmarks/README.md).
+For the maintained benchmark fixture, a short reconciliation check and historical evidence locations, see the [benchmark guide](benchmarks/README.md).
